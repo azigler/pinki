@@ -14,6 +14,16 @@ cargo install --git https://github.com/azigler/pinki --tag v0.6.0 --locked
 Or take the prebuilt Linux x86_64 binary from the v0.6.0 release:
 https://github.com/azigler/pinki/releases/tag/v0.6.0. Check with `pinki --version`.
 
+This README follows `main`, and some of it is not in v0.6.0 yet. These features ship
+in the next release: `--within` on `promise` (and `effective_until`); the amend "still
+wanted?" warning, `--automated` and `PINKI_AMEND_ASK_AT`; the `on_time` field and the
+`summary.satisfied_on_time` counts; `dependents`; `moved_after_dependents`; and
+`record_ref`. v0.6.0 refuses the two flags with `unexpected argument`, leaves the
+fields and their text markers out, prints no "still wanted?" warning and ignores
+`PINKI_AMEND_ASK_AT`. To use them now, install from `main` (no `--tag`):
+`cargo install --git https://github.com/azigler/pinki --locked`. A `main` build also
+reports `pinki 0.6.0`, so check `pinki promise --help` for `--within`, not the version.
+
 ## Start a ledger and declare a promise
 
 Run these examples in order, in ONE shell session, in an empty directory. The later
