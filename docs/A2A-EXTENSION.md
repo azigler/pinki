@@ -91,6 +91,12 @@ fresh:  a  ledger_ref box:sha256:2222  record_ref box:sha256:a2a2   <- a was ame
 `ledger_ref` differs for both, so the client re-reads. Only `a` has a new
 `record_ref`, so only `a`'s held copy is stale. `b` is the same record.
 
+Neither reference covers what the evidence points at. pinki stores `evidence` as
+references and never opens them. If a file, branch or page that the evidence names
+changes after the promise is resolved, that change alters neither reference. Before
+you rely on a satisfied promise, open its evidence and confirm that it is about the
+exact version you have.
+
 **The rule for "this promise's own history".** The digest is SHA-256 over the
 selected ledger lines in log order. Each line is hashed as it stands in the file
 (no re-serialization), without its line terminator, followed by one `\n`. The
