@@ -400,7 +400,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
 
-    let (by, relative_until, move_number) = {
+    let (by, binding_limit, move_number) = {
         let folded = fold(&events, now);
         let view = folded
             .get(&args.id)
@@ -444,29 +444,32 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
                     .filter(|pair| is_before(pair[0].until, pair[1].until))
                     .count()
             });
-        (by, view.relative_until.clone(), move_number)
+        // Warn only if the relative limit already bound the old deadline.
+        let binding_limit = view.relative_until.as_ref().filter(|relative| {
+            is_before(relative, &until)
+                && view
+                    .effective_until
+                    .as_ref()
+                    .is_some_and(|old| !is_before(old, relative))
+        });
+        (by, binding_limit.cloned(), move_number)
     };
 
     let missing_reason = reason.is_none();
     let event = Event::new(
         event_ts,
-        EventBody::amend(&args.id, by, until.clone(), reason).with_meta(meta),
+        EventBody::amend(&args.id, by, until, reason).with_meta(meta),
     )
     .with_source(source);
     append(&event)?;
 
-    // `t0 + within` is already known (the antecedent is satisfied) and is the earlier of
-    // the two horizons under the new `until`: the move cannot extend the horizon. The
-    // amend is still recorded, since `until` is the outer bound. Advice, not a rule.
-    if let Some(relative) = relative_until.as_deref() {
-        if is_before(relative, &until) {
-            let _ = writeln!(
-                io::stderr(),
-                "pinki: warning: {}'s horizon is set by its antecedent (t0 + within = {relative}); \
-                 a later --until does not extend it.",
-                args.id
-            );
-        }
+    if let Some(relative) = binding_limit {
+        let _ = writeln!(
+            io::stderr(),
+            "pinki: warning: {}'s horizon is set by its antecedent (t0 + within = {relative}); \
+             a later --until does not extend it.",
+            args.id
+        );
     }
 
     if let Some(number) = move_number.filter(|&number| number as u64 >= ask_at) {
