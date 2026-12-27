@@ -15,10 +15,11 @@ Or take the prebuilt Linux x86_64 binary from the v0.6.0 release:
 https://github.com/azigler/pinki/releases/tag/v0.6.0. Check with `pinki --version`.
 
 This README follows `main`, and some of it is not in v0.6.0 yet. These features ship
-in the next release: `--within` on `promise` (and `effective_until`); the amend "still
-wanted?" warning, `--automated` and `PINKI_AMEND_ASK_AT`; the `on_time` field and the
-`summary.satisfied_on_time` counts; `dependents`; `moved_after_dependents`; and
-`record_ref`. v0.6.0 refuses the two flags with `unexpected argument`, leaves the
+in the next release: `--within` on `promise` (and `effective_until`); the "still wanted?"
+warning when `amend` moves `until` later, `--automated` and `PINKI_AMEND_ASK_AT`;
+the `on_time` field and the `summary.satisfied_on_time` counts; `dependents`;
+`moved_after_dependents`; and `record_ref`. v0.6.0 refuses the two flags with
+`unexpected argument`, leaves the
 fields and their text markers out, prints no "still wanted?" warning and ignores
 `PINKI_AMEND_ASK_AT`. To use them now, install from `main` (no `--tag`):
 `cargo install --git https://github.com/azigler/pinki --locked`. A `main` build also
@@ -139,13 +140,16 @@ The debtor can move the deadline. pinki keeps each earlier deadline in the ledge
 pinki amend "$id" --until 2030-01-02T00:00:00Z --reason "Review needs another day"
 ```
 
-From the third move, stderr asks "is this still wanted?" and warns if `--reason`
-is absent. Both lines start with `pinki: warning:` and print only after the append
-succeeds; stdout is unchanged. Clock-driven callers can use `--automated` to skip
-both lines for one call; `PINKI_AMEND_ASK_AT` sets the
-threshold (`0` disables it; unset or empty means `3`). Non-empty values must contain
-only ASCII digits and fit in `u64`; leading zeros are allowed, signs and whitespace
-are not. Invalid values exit 2 without appending.
+On the third and each subsequent extension, pinki asks "is this still wanted?"
+on stderr and warns if `--reason` is absent. An extension moves `until` later
+than its previous value in the log, even when `--within` sets the deadline.
+Earlier or unchanged dates neither count nor trigger these warnings.
+Both lines start with `pinki: warning:` and print only after the append succeeds.
+Stdout is unchanged. Clock-driven callers can use `--automated` to skip both lines
+for one call. Automated extensions still count. `PINKI_AMEND_ASK_AT` sets the
+threshold (`0` disables it, unset or empty means `3`). Non-empty values must contain
+only ASCII digits and fit in `u64`. Leading zeros are allowed. Signs and whitespace
+are invalid. Invalid values exit 2 without appending.
 
 Resolve with a reference that the other agent can inspect. Add `--note TEXT` for a
 prose summary; it appears in `show` and never counts as evidence. Other outcomes are

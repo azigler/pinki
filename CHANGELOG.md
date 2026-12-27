@@ -33,13 +33,15 @@ tools can depend on them, not merely read them.
   antecedent open both say `conditional`, with it satisfied 0.6.0 says `detached`
   where this build may say `overdue`. A minor bump at the next release.
 
-- `amend` asks whether a promise is still wanted from its third move and warns
-  when `--reason` is absent. Both stderr lines start with `pinki: warning:` and
+- On the third and each later extension, `amend` asks whether a promise is still
+  wanted and warns when `--reason` is absent. Only moves to a later recorded
+  `until` count or trigger these warnings, even with `--within`.
+  Both stderr lines start with `pinki: warning:` and
   print only after the append succeeds. `PINKI_AMEND_ASK_AT` sets the threshold
   (unset or empty means `3`; `0` disables it; otherwise ASCII digits fitting
   `u64`, with leading zeros allowed and no signs or whitespace), and `--automated`
-  skips the lines for one call. Every amend counts, without reading `meta` or
-  changing ledger data, the fold, or stdout.
+  skips the lines for one call. Automated extensions still count. The CLI leaves
+  `meta` opaque and keeps ledger data, the fold and stdout unchanged.
 
 - `show` and both export formats list direct `dependents`, including resolved
   promises, with id, debtor and state, excluding self-links. Horizon moves after
