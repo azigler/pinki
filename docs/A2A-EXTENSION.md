@@ -1,6 +1,7 @@
 # pinki as an A2A extension
 
-> **v1 is the default CLI binding. v0 is deprecated and will be removed in the next minor release.**
+> **v1 is the default CLI binding. v0 is deprecated.** It will be removed in a
+> later minor release. The changelog of the preceding release will announce the removal.
 > The URI remains provisional — see [§6](#6-the-uri-is-provisional).
 > Read [DESIGN.md](DESIGN.md) first; this document only describes how that vocabulary
 > rides [A2A](https://a2a-protocol.org).
@@ -20,7 +21,8 @@ promise read records in the order requested. An array with one record is still
 an array. A Task can therefore carry several promises.
 
 Each record has the declaration fields from [DESIGN.md §1](DESIGN.md#1-the-record)
-and the computed fields from `show --json`. It also has `node` (the publishing
+and the `show --json` fields except `on_time`, `dependents` and
+`horizons[].moved_after_dependents`. It also has `node` (the publishing
 host name), `qid` (`HOST:SEAT:ID`), and `provenance` with `as_of` and
 `ledger_ref` and `record_ref`. `qid` is a `host:seat` address with the promise
 id appended. The bare `id` stays in the record. `ledger_ref` is
@@ -65,7 +67,7 @@ Two references ride in `provenance`, and they answer different questions.
   mean this promise changed.
 - `record_ref` names **this promise's own history**. It is `HOST:sha256:<digest>`
   with the same node prefix as `ledger_ref`. It changes whenever a line that can
-  change this promise's computed record is appended. A write to another promise
+  change this promise's computed record is appended. A write to an unrelated promise
   does not change it. It can also change on a line the fold then ignores (a
   re-declaration of the same id, or a correction of an antecedent by someone
   other than its resolver); that errs toward a re-read, never toward a missed
@@ -79,7 +81,8 @@ judge that with `as_of`, as before). Equal `ledger_ref` means nothing in the
 ledger changed, and implies equal `record_ref`. Compare references only when
 both carry the same node prefix.
 
-For example, a client holds promises `a` and `b`:
+For example, compare two reads of `a` and `b` with the same `as_of`.
+The digests here are abbreviated.
 
 ```text
 held:   a  ledger_ref box:sha256:1111  record_ref box:sha256:aaaa
@@ -92,23 +95,36 @@ fresh:  a  ledger_ref box:sha256:2222  record_ref box:sha256:a2a2   <- a was ame
 `record_ref`, so only `a`'s held copy is stale. `b` is the same record.
 
 **The rule for "this promise's own history".** The digest is SHA-256 over the
-selected ledger lines in log order. Each line is hashed as it stands in the file
-(no re-serialization), without its line terminator, followed by one `\n`. The
-selected lines are:
+selected ledger lines in log order. Encode each digest as 64 lowercase hex digits.
+Skip blank and whitespace-only lines. Read CRLF as LF and count a final line
+even without a newline. Hash each selected line's original UTF-8 bytes without
+its terminator, then one LF. Keep all other whitespace. The subject is `id`
+on a `promise` declaration and `promise` on the other known events.
 
-1. Every event whose subject is this promise: its `promise` declaration, and
+1. Select every event whose subject is this promise, including repeat declarations and
    every `amend`, `resolve`, `correct` and `assess` line that names it.
 2. For each antecedent reachable through the `on` chain from this promise (an
-   id's first declaration supplies its `on`; a cycle is followed once): that
-   antecedent's `promise`, `resolve` and `correct` lines. Those can change this
-   promise's computed `state` (an antecedent that ends unsatisfied expires its
-   dependents). The antecedent's `amend` and `assess` lines are not selected: a
-   dependent's state reads only whether its antecedent is satisfied, ended
-   unsatisfied, or still open.
+   id's first declaration supplies its `on`), select that antecedent's `promise`,
+   `resolve` and `correct` lines. Stop at a repeated id. Hash each selected line
+   once. An antecedent's `amend` and `assess` lines do not affect the dependent.
 
 Lines of an event type the publisher does not know are never selected; the fold
 ignores them. The same selected lines in a copied ledger give the same digest,
 and a path never appears in it.
+
+The `FIXED_LEDGER` example in `tests/cli.rs` ends each line with LF.
+
+```jsonl
+{"ts":"2026-08-28T00:00:00Z","type":"promise","id":"a","promise":"first","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}
+{"ts":"2026-08-28T00:01:00Z","type":"promise","id":"b","promise":"second","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}
+{"ts":"2026-08-28T00:02:00Z","type":"amend","promise":"a","by":"debtor","until":"2099-02-01T00:00:00Z"}
+```
+
+| Reference | Lines | Value |
+|---|---|---|
+| `ledger_ref` | All bytes | `box:sha256:0b6592970c63073daf0f2309e4d141a2c229510d3597cff221ca7932dc768fef` |
+| `record_ref` for `a` | 1 and 3 | `box:sha256:3bec76c5da452c169699dc4cfbf5419deeb69bcf6e08fcd80f764eb12ff6c7d4` |
+| `record_ref` for `b` | 2 | `box:sha256:91fd6bcf4fe13fd424d90b942c663b22e126d3b05de30b3b78a50cce204ee288` |
 
 `record_ref` is an additive field inside v1. It is not a new URI, because it
 changes no existing field and removes nothing (see [§6](#6-the-uri-is-provisional)).
@@ -116,10 +132,9 @@ A reader that does not know `record_ref` ignores it and falls back to
 `ledger_ref`. A v1 reader **must** ignore `provenance` fields it does not know.
 `ledger_ref` keeps its value and meaning. v0 has no `record_ref`.
 
-For one minor release, `pinki a2a card --ext v0` and `pinki a2a task --ext v0 ID`
-emit the original v0 blocks byte for byte. v0 is deprecated and will be removed
-in the next minor release. The sections below retain its original record and
-examples as the compatibility reference.
+`pinki a2a card --ext v0` keeps the v0 URI. `pinki a2a task --ext v0 ID` keeps
+the single `/promise` object and unprefixed `sha256:` ledger reference. Like v1,
+it includes `within` when supplied and `effective_until` when known.
 
 ## 0. Why an extension at all
 
@@ -226,17 +241,18 @@ On a `Task` whose work a promise is about (excerpt showing the metadata block):
       "state":   "satisfied",
       "horizons": [{"ts":"2026-08-28T20:14:03Z","until":"2026-09-01T17:00:00Z","by":"https://example.org/agents/reviewer"}],
       "resolution": {"as":"satisfied","ts":"2026-09-01T16:02:11Z","by":"https://example.org/agents/reviewer","evidence":["https://example.org/reviews/91"]},
-      "assessments": [],
+      "corrections": [], "assessments": [],
       "provenance": {"as_of":"2026-09-01T16:05:00Z","ledger_ref":"sha256:<ledger-snapshot-digest>"}
     }
   }
 }
 ```
 
-One key, one value. The declaration fields remain at the same path, and `pinki
-a2a task --ext v0` adds the same computed read fields as `show --json`: `ts`, optional
-timestamp `source`, `state`, `horizons`, `resolution`, and `assessments`. An open
-promise has `resolution: null`; a satisfied one carries its resolution and evidence.
+One key, one value. Both versions add `ts`, optional `source`, `state`, optional
+`effective_until`, `horizons`, `resolution`, `corrections` and `assessments` to the
+declaration. Both omit `on_time`, `dependents` and `moved_after_dependents`.
+An open promise has `resolution: null`. Evidence for satisfaction appears on
+the resolution or the correction that recorded it.
 The `state` here is pinki's computed promise state, **not** `TaskStatus.state`.
 It is true **as of** `provenance.as_of` only. A receiver uses that UTC instant to
 judge whether the computed state is stale before relying on it. `pinki a2a task
@@ -248,21 +264,19 @@ local filesystem path. Compare it with a fresh reference from the authoritative
 ledger when one is available. Across a trust boundary, send the record verbatim
 plus `{ledger_ref, as_of}`, so that the reader can detect a stale copy.
 
-The optional `source` on the declaration, horizons, resolution, and assessments
+The optional `source` on the declaration, horizons, resolution, corrections and assessments
 uses the same names and values as `show --json`. At most one promise per Task
 rides under v0. After an `amend`, the declaration's `until` here is
-the current horizon.
+the current outer bound.
 
-A dependent record may carry `within`, an ISO-8601 duration that runs from the moment
-its antecedent is satisfied ([DESIGN.md § 1](DESIGN.md#within-is-a-horizon-relative-to-the-antecedent)).
-Then `until` is the outer bound, and the horizon a reader judges `overdue` against is
-the earlier of `until` and that moment plus `within`. A reader that ignores `within`
-reads `until`. The computed horizon is the `effective_until` field, absent until the
-antecedent is satisfied and absent without `within`. It is carried by `pinki export`,
-`show --json`, `ls --json`, and both the v0 and v1 Task blocks, where it sits beside
-`state` and not inside the verbatim record. A reader must use `effective_until` rather
-than compute a horizon from `until`: it is the instant `state` was judged against, and
-`overdue` can sit beside a later `until`.
+For a dependent with `within` and a satisfied antecedent, both versions report
+`effective_until = min(current until, max(satisfied_at, declared_at) + within)`.
+`declared_at` is the dependent's own declaration time. `satisfied_at` is the
+timestamp of the event that made the antecedent satisfied. That can be the
+first `resolve` in log order (the winner) or an authorized `correct`.
+Losing and regaining satisfaction restarts the clock. If computation fails, omit
+`effective_until` and use the current `until` alone. See
+[DESIGN.md § 1](DESIGN.md#within-is-a-horizon-relative-to-the-antecedent).
 
 The record may also carry `meta`: an optional, opaque object that the declaring
 system uses for its own provenance
@@ -295,8 +309,10 @@ No new `TaskState` is introduced. The enum is closed at nine values
 | `satisfied` | `COMPLETED` | ≥1 `Artifact`. |
 | `cancelled` | `REJECTED` | Non-empty `TaskStatus.message`, carrying the reason. |
 | `released` | `CANCELED` | `TaskStatus.message` naming the creditor who released it. |
+| `lapsed` | *no mapping defined* | A named party says the work can no longer be done. |
+| `refused` | `REJECTED` | Non-empty `TaskStatus.message` carrying the debtor's reason. |
 | `expired` | *(no mapping)* | The antecedent never held; usually no Task was created. |
-| `overdue` | **no state change** | Computed by readers from `until`. See below. |
+| `overdue` | **no state change** | Use `effective_until` when present, otherwise `until`. |
 | `violated` | **never a task state** | An assessment. See [§3](#3-assessments-ride-as-attributed-history). |
 
 Spell state names in whichever form your transport binding uses — the proto's
@@ -313,10 +329,9 @@ apart from incidental output.
 **`overdue` is deliberately not a task state, and that asymmetry is load-bearing.**
 The server owns its task's transitions. If "the deadline passed" were a state the
 server could enter, the agent that owes the promise could transition its own way out
-of owing it — declare itself lapsed and stop being asked. So a promise past `until`
-produces *no* A2A state change at all. The task stays exactly as open as it was, and
-`now > until` is arithmetic any reader performs for itself. Nobody has to be trusted
-to report it, and nobody can suppress it.
+of owing it. Passing the deadline alone produces *no* A2A state change.
+Readers check whether an owed, unresolved promise is past its deadline
+(`now > effective_until`, or `now > until` if `effective_until` is absent).
 
 ## 3. Assessments ride as attributed history
 

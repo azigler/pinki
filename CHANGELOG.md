@@ -19,19 +19,18 @@ tools can depend on them, not merely read them.
   `until` (`P<n>D`, else `PT<n>H`, `PT<n>M`, `PT<n>S`; `"within":"P1D"`), and the key
   is absent when not given. Fractions, commas, months, years, zero, negative and
   anything over 3650 days exit 2 without appending. `--until` stays required as the
-  outer bound. The promise is `conditional`, never overdue, until the antecedent is
-  satisfied; then `overdue`, `on_time` and `lapsed` read against
-  `min(until, t0 + within)`, where `t0` is the later of the instant X first read
-  satisfied (its `resolve`, or the `correct` that turned it satisfied) and the
+  outer bound. On stdin, put `within` in the record. While the antecedent is open,
+  an unresolved dependent stays `conditional`. Once the antecedent is satisfied,
+  `overdue`, `on_time` and `lapsed` use `min(until, t0 + within)`. `t0` is
+  the later of the antecedent's satisfaction (`resolve` or `correct`) and the
   dependent's own declaration. `show` (text and `--json`), `export`, `ls --json` rows
   and both `a2a` blocks carry the computed `effective_until` once known; `ls` text and
   `ls --tree` print `(effective <instant>)` after the `until`. `within` without `on`
-  exits 2 without appending. `amend` moves `until` only, and prints one
-  `pinki: warning:` line when the relative horizon already binds and a later `--until`
-  changes nothing. Ledgers without `within` read byte-for-byte as before. 0.6.0 reads
-  a ledger that holds `within` without error and sees only the outer bound; with the
-  antecedent open both say `conditional`, with it satisfied 0.6.0 says `detached`
-  where this build may say `overdue`. A minor bump at the next release.
+  exits 2 without appending. `amend` moves only `until` and warns if the new
+  `until` is later than `t0 + within`, even with `--automated`.
+  This feature alone leaves reads of ledgers without `within` byte-for-byte
+  unchanged. 0.6.0 ignores `within` and sees only the outer bound. It can show
+  `detached` where this build shows `overdue`.
 
 - On the third and each later extension, `amend` asks whether a promise is still
   wanted and warns when `--reason` is absent. Only moves to a later recorded
@@ -40,8 +39,8 @@ tools can depend on them, not merely read them.
   print only after the append succeeds. `PINKI_AMEND_ASK_AT` sets the threshold
   (unset or empty means `3`; `0` disables it; otherwise ASCII digits fitting
   `u64`, with leading zeros allowed and no signs or whitespace), and `--automated`
-  skips the lines for one call. Automated extensions still count. The CLI leaves
-  `meta` opaque and keeps ledger data, the fold and stdout unchanged.
+  skips the lines for one call. Automated extensions still count. An invalid
+  threshold exits 2 without appending, even with `--automated`.
 
 - `show` and both export formats list direct `dependents`, including resolved
   promises, with id, debtor and state, excluding self-links. Horizon moves after
@@ -50,27 +49,37 @@ tools can depend on them, not merely read them.
   `show` marks those moves in its horizon history (#36). No notifications are sent.
 
 - Satisfied promises carry `on_time` in `show --json` and both export formats.
-  The fact compares the winning resolve timestamp with the current amended
-  deadline; corrections relabel only the outcome. Human `show` and `ls` mark
-  satisfaction as on time or late, or leave it plain if an instant is unreadable.
-  When satisfied promises exist, export summary splits their total into
-  `satisfied_on_time`, `satisfied_late`, and `satisfied_unknown` (#34).
+  The fact compares the winning resolve timestamp with `effective_until` when
+  present, otherwise the current `until`. Corrections keep that timestamp.
+  Human `show` and `ls` mark satisfaction as on time or late. An unreadable
+  instant leaves the label plain and `on_time` absent.
+  The JSON export summary splits satisfied promises into `satisfied_on_time`,
+  `satisfied_late` and `satisfied_unknown`. It omits all three when none are
+  satisfied (#34). `ls --json` and both A2A Task versions omit `on_time`,
+  `dependents` and `moved_after_dependents`.
 
 - A2A v1 records carry `provenance.record_ref` beside `ledger_ref`:
   `HOST:sha256:<digest>` over only that promise's own ledger lines (its
   declaration, amends, resolution, corrections and assessments, plus the
   declaration, resolution and corrections of its `on` antecedents). It does not
-  change when another promise is written, so a client can tell a changed promise
-  from a changed ledger. `ledger_ref` is unchanged, and v1 keeps its URI: the
-  field is additive. A2A-EXTENSION.md defines the rule and how to compare.
+  change on writes to unrelated promises. Time alone can still make a promise
+  `overdue`. v1 keeps its URI and the same rule for `ledger_ref`.
+  A2A-EXTENSION.md defines the rule and how to compare.
 
 ### Changed
 
-- `a2a task --ext v0` now refuses `--node` and `--seat` with a usage error
-  (exit 2). Both flags apply to v1 only; v0 output is unchanged.
+- **Breaking change for scripts.** `a2a task --ext v0` now exits 2 if passed
+  `--node` or `--seat`. Remove both flags from v0 calls.
+
+### Deprecated
+
+- A2A v0 stays in v0.7.0. It is deprecated and will be removed in a later minor
+  release. The changelog of the preceding release will announce the removal.
 
 ### Documentation
 
+- Explain how to reproduce `record_ref` and when a cached promise can turn
+  `overdue`. Document possible precision loss for numbers in `meta`.
 - Explain the two-party reading of refusal: the debtor's refusal stays terminal,
   and the creditor can publish its own assessment. Record why a non-terminal
   `decline` verb was not adopted (#33).
