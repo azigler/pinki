@@ -359,6 +359,33 @@ fn promise_creates_the_ledger_and_prints_a_minted_id() {
 }
 
 #[test]
+fn append_supplies_only_a_missing_newline() {
+    let first = FIXED_LEDGER.lines().next().unwrap();
+    let terminated = format!("{first}\n");
+    let second = r#"{"ts":"2020-01-01T00:00:00Z","source":"supplied","type":"promise","id":"b","promise":"second","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}"#;
+    for old in ["", terminated.as_str(), first] {
+        let scratch = Scratch::new();
+        scratch.touch();
+        fs::write(scratch.ledger(), old).unwrap();
+        scratch
+            .run(&[
+                "promise", "second", "--id", "b", "--by", "debtor", "--to", "creditor", "--until",
+                FUTURE, "--ts", PAST,
+            ])
+            .expect(0);
+        let prefix = if old.is_empty() { "" } else { &terminated };
+        assert_eq!(
+            fs::read(scratch.ledger()).unwrap(),
+            format!("{prefix}{second}\n").as_bytes()
+        );
+        assert_eq!(state_of(&scratch, "b"), "detached");
+        if !old.is_empty() {
+            assert_eq!(state_of(&scratch, "a"), "detached");
+        }
+    }
+}
+
+#[test]
 fn until_is_stored_normalized() {
     let scratch = Scratch::new();
     let run = scratch.run(&[
@@ -6060,7 +6087,7 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //
 //   src/event.rs 731      `panic!` in `every_event_type_round_trips`.
 //   src/event.rs 931      `panic!` in `meta_survives_a_round_trip_on_every_event_type`.
-//   src/ledger.rs 443,456 `other => panic!("expected Malformed, …")`.
+//   src/ledger.rs 451,464 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
 // column is larger than this list (52 against 19). The difference is not a set of

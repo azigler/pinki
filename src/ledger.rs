@@ -28,7 +28,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::event::{Event, EventBody};
@@ -259,19 +259,27 @@ pub fn append_at(path: &Path, event: &Event) -> Result<(), Error> {
         }
     }
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-
-    file.write_all(line.as_bytes()).map_err(|source| Error::Io {
+    let io_error = |source| Error::Io {
         path: path.to_path_buf(),
         source,
-    })
+    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+        .map_err(io_error)?;
+
+    if file.metadata().map_err(io_error)?.len() > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1)).map_err(io_error)?;
+        file.read_exact(&mut last).map_err(io_error)?;
+        if last[0] != b'\n' {
+            // Keep the separator and the event in the same append.
+            line.insert(0, '\n');
+        }
+    }
+    file.write_all(line.as_bytes()).map_err(io_error)
 }
 
 #[cfg(test)]
