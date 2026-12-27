@@ -382,7 +382,7 @@ pub struct ExportArgs {
 pub enum A2aCommand {
     /// Emit the AgentCard extension block.
     Card {
-        /// Extension version. v0 is available for one minor release.
+        /// Extension version. v0 is deprecated.
         #[arg(long, value_enum, default_value_t = A2aExt::V1)]
         ext: A2aExt,
     },
@@ -397,7 +397,7 @@ pub enum A2aCommand {
         /// Seat that owns the promises. Required for v1.
         #[arg(long, value_name = "SEAT")]
         seat: Option<String>,
-        /// Extension version. v0 is available for one minor release.
+        /// Extension version. v0 is deprecated.
         #[arg(long, value_enum, default_value_t = A2aExt::V1)]
         ext: A2aExt,
         /// Compute state as of this ISO-8601 instant. Defaults to the current second.

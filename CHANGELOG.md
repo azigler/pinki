@@ -26,8 +26,8 @@ tools can depend on them, not merely read them.
   dependent's own declaration. `show` (text and `--json`), `export`, `ls --json` rows
   and both `a2a` blocks carry the computed `effective_until` once known; `ls` text and
   `ls --tree` print `(effective <instant>)` after the `until`. `within` without `on`
-  exits 2 without appending. `amend` moves only `until` and warns if the new
-  `until` is later than `t0 + within`, even with `--automated`.
+  exits 2 without appending. `amend` moves only `until`. It warns, even with
+  `--automated`, when a later `until` leaves the deadline at `t0 + within`.
   This feature alone leaves reads of ledgers without `within` byte-for-byte
   unchanged. 0.6.0 ignores `within` and sees only the outer bound. It can show
   `detached` where this build shows `overdue`.
@@ -70,6 +70,12 @@ tools can depend on them, not merely read them.
 
 - **Breaking change for scripts.** `a2a task --ext v0` now exits 2 if passed
   `--node` or `--seat`. Remove both flags from v0 calls.
+
+### Fixed
+
+- An append to a ledger whose last line has no newline keeps both events readable.
+  Before, the two events ran together and no verb could read the ledger again.
+- A saved `amend` exits 0 also when its warnings cannot be written to stderr.
 
 ### Deprecated
 

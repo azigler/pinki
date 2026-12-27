@@ -329,9 +329,11 @@ apart from incidental output.
 **`overdue` is deliberately not a task state, and that asymmetry is load-bearing.**
 The server owns its task's transitions. If "the deadline passed" were a state the
 server could enter, the agent that owes the promise could transition its own way out
-of owing it. Passing the deadline alone produces *no* A2A state change.
-Readers check whether an owed, unresolved promise is past its deadline
-(`now > effective_until`, or `now > until` if `effective_until` is absent).
+of owing it — declare itself lapsed and stop being asked. So passing the deadline
+produces *no* A2A state change at all. The task stays exactly as open as it was, and
+`now > effective_until` (or `now > until` when `effective_until` is absent) is
+arithmetic any reader performs for itself. Nobody has to be trusted to report it, and
+nobody can suppress it.
 
 ## 3. Assessments ride as attributed history
 

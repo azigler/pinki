@@ -20,7 +20,7 @@ use crate::event::{Event, EventBody};
 #[cfg(test)]
 use crate::record::Promise;
 
-/// The v0 URI remains available for one minor release.
+/// The v0 URI is deprecated. A later minor release removes it.
 pub const URI_V0: &str = "https://github.com/azigler/pinki/ext/promise/v0";
 /// v1 uses a new URI because the metadata value changes shape.
 pub const URI_V1: &str = "https://github.com/azigler/pinki/ext/promise/v1";

@@ -236,7 +236,7 @@ What the other rules say, with no new rule added:
 - `amend` moves `until` only. `within` never changes; to change it, declare a new
   promise. After an amend the effective horizon is `min(new until, t0 + within)`. Once
   `t0 + within` is earlier, extending `until` cannot extend the deadline.
-  The CLI warns whenever the new `until` is later than `t0 + within`.
+  The CLI then appends the amend and warns that the deadline did not move.
 - Without a distinct, satisfied antecedent, or if a required instant or duration
   cannot be read or the addition overflows, the fold uses `until` alone.
 
@@ -349,7 +349,7 @@ A promise's own resolution, as corrected, takes precedence over its antecedent.
 **`overdue` is a fact. `violated` is a judgment.** The gap between them is where
 every honest design in this space either succeeds or lies.
 
-`now > deadline` is arithmetic.
+`now > deadline` is arithmetic; two implementations that disagree about it have a bug.
 "This promise was broken" is an assessment: it depends on what counts as done, on
 context the record does not carry, and on who is doing the assessing.
 
@@ -493,7 +493,8 @@ Four properties make this small enough to belong here:
   it records a later one.
 
 A resolved promise cannot be amended: the resolution ended it and there is no horizon
-left to move. "Latest" means last in the log, regardless of `ts`.
+left to move. "Latest" means last in the log, regardless of `ts`: a ledger whose lines
+are out of order is not one whose clock can be trusted to sort them.
 
 **The third extension asks a question.** On the third and each subsequent move
 of a promise's `until` to a later instant, the CLI prints one named stderr line
@@ -539,14 +540,28 @@ records the debtor saying “I will not”; another party may assess that act bu
 may not issue it. These checks govern CLI writes. The fold still attributes
 and reads a hand-written event, as it does for other outcomes.
 
-For `cancelled`, `released` and `satisfied`, an explicit `--by` overrides the
-default. Of the five outcomes, only `refused` requires a match with the debtor.
+`cancelled` was the wrong mapping for both cases. It asserts that the
+creditor withdrew the obligation. A clock that ran out and a debtor who
+refused are different claims with different authors. This adds no event type
+or verb: it adds two words to the existing `resolve` event and `correct`
+vocabulary. It fits the one-event, one-verb bloat budget while letting the
+ledger state the measured cases truthfully.
 
 A **reference** is anything that points outward at a thing another party could go and
 look at, such as a URL, file path, commit SHA or A2A `Artifact.artifact_id`.
 For satisfaction, the CLI requires at least one `--evidence` value and checks
-only that each value is non-blank. It cannot tell a reference from prose.
+only that each value is non-blank. It does not fetch a reference or check that it
+exists, and it cannot tell a reference from prose: that would need network access it
+does not have, and judgment it does not claim.
+
+That is the one rule pinki is strict about, and it is strict on purpose: "done" that
+points at nothing is the exact failure this whole category of tool exists to catch.
 `resolve --note TEXT` stores a summary that `show` displays. It never counts as evidence.
+
+Note what pinki does *not* do: for `satisfied`, `cancelled` and `released` it does not
+verify that `by` on the resolve event matches a party of the promise. It records who
+claimed what. Only `refused` requires the debtor. Enforcement needs authority pinki
+does not have and should not pretend to — see §6.
 
 **`correct`** — relabels the *outcome* of the winning `resolve`. The first resolve
 still wins as the resolution record: its line, author, timestamp and evidence or

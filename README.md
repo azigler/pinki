@@ -117,7 +117,9 @@ pinki show "$id" --waiters --json
 If `on` names an id absent from this ledger, the promise appears as a root
 marked `unknown antecedent` in text and `unknown_antecedent` in tree JSON.
 
-`--within` requires both `--on` and `--until`. On stdin, put `within` inside the
+A dependent promise has no honest date of its own, because it is owed when the
+antecedent is satisfied. `--within 24h` says how long after that moment it is due.
+It requires both `--on` and `--until`. On stdin, put `within` inside the
 record. pinki stores `24h` or `PT24H` as `P1D`. It also accepts `30s`, `45m`, `2d` and `1w`.
 The clock starts at the later of the antecedent's satisfaction and this promise's
 declaration. The promise is due after that interval or at `--until`, whichever
@@ -289,8 +291,8 @@ requested id order (the ids come from the ledger):
 
 `ledger_ref` covers the whole ledger, so any write anywhere changes it.
 `record_ref` covers this promise's history and each antecedent's declarations,
-resolutions and corrections. Re-read when `ledger_ref` differs. Even with the
-same `record_ref`, time alone can make a promise `overdue`
+resolutions and corrections. Re-read when `ledger_ref` differs. The promise changed
+only if `record_ref` differs, but time alone can still make it `overdue`
 ([A2A-EXTENSION.md](docs/A2A-EXTENSION.md) has the rule).
 `record_ref` is on `main` and not yet in a release: v0.6.0 emits only `ledger_ref`.
 To get it now, install from `main` (no `--tag`):
