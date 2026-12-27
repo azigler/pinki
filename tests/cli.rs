@@ -6040,10 +6040,10 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/state.rs 717   `None => State::Detached` for a resolution that is not one.
 //                      Only `EventBody::Resolve` events enter `resolutions`, and
 //                      `Event::resolution()` returns `Some` for exactly those.
-//   src/verbs.rs 886   `_ => None` over `view.assessments`, which `fold` fills only
+//   src/verbs.rs 888   `_ => None` over `view.assessments`, which `fold` fills only
 //                      from `EventBody::Assess` events.
-//   src/verbs.rs 713  correction `--as` fallback: clap accepts only the five outcomes.
-//   src/verbs.rs 1343,1434,1460,1516  typed event fallbacks: the fold stores only
+//   src/verbs.rs 715  correction `--as` fallback: clap accepts only the five outcomes.
+//   src/verbs.rs 1345,1436,1462,1518  typed event fallbacks: the fold stores only
 //                      matching event types in these read-model fields.
 //   src/export.rs 300,324  typed event fallbacks: the fold stores only Assess and
 //                      Correct events in the corresponding collections.
