@@ -25,7 +25,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::net::IpAddr;
 use std::process::Command as ProcessCommand;
 use std::str::FromStr;
@@ -460,7 +460,8 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     // amend is still recorded, since `until` is the outer bound. Advice, not a rule.
     if let Some(relative) = relative_until.as_deref() {
         if is_before(relative, &until) {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "pinki: warning: {}'s horizon is set by its antecedent (t0 + within = {relative}); \
                  a later --until does not extend it.",
                 args.id
@@ -476,12 +477,14 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         let movement = ordinal
             .get(number - 1)
             .map_or_else(|| format!("move {number}"), |name| format!("{name} move"));
-        eprintln!(
+        let _ = writeln!(
+            io::stderr(),
             "pinki: warning: {movement} of {}: is this still wanted? resolve, release or cancel it if not.",
             args.id
         );
         if missing_reason {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "pinki: warning: a reason is expected from move {ask_at} on (--reason TEXT)."
             );
         }

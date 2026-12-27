@@ -1092,6 +1092,28 @@ fn amend_counts_recorded_until_even_when_within_binds() {
     assert_eq!(earlier.stderr.trim(), AMEND_WARNING);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn amend_succeeds_when_stderr_is_full() {
+    let scratch = Scratch::new();
+    within_pair(&scratch, "2020-02-01T00:00:00Z", "24h");
+    satisfy_x(&scratch, X_SATISFIED_AT);
+    let output = Command::new(BIN)
+        .current_dir(&scratch.dir)
+        .env("PINKI_LEDGER", scratch.ledger())
+        .env("PINKI_AMEND_ASK_AT", "1")
+        .args(["amend", "Y", "--until", FUTURE])
+        .stderr(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"Y\toverdue\n");
+    let events = scratch.events();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[3]["type"], "amend");
+    assert_eq!(events[3]["until"], FUTURE);
+}
+
 #[test]
 fn amend_third_move_with_reason_warns_once_and_keeps_stdout_and_append() {
     let scratch = Scratch::new();
@@ -6067,10 +6089,10 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/state.rs 717   `None => State::Detached` for a resolution that is not one.
 //                      Only `EventBody::Resolve` events enter `resolutions`, and
 //                      `Event::resolution()` returns `Some` for exactly those.
-//   src/verbs.rs 888   `_ => None` over `view.assessments`, which `fold` fills only
+//   src/verbs.rs 891   `_ => None` over `view.assessments`, which `fold` fills only
 //                      from `EventBody::Assess` events.
-//   src/verbs.rs 715  correction `--as` fallback: clap accepts only the five outcomes.
-//   src/verbs.rs 1345,1436,1462,1518  typed event fallbacks: the fold stores only
+//   src/verbs.rs 718  correction `--as` fallback: clap accepts only the five outcomes.
+//   src/verbs.rs 1348,1439,1465,1521  typed event fallbacks: the fold stores only
 //                      matching event types in these read-model fields.
 //   src/export.rs 300,324  typed event fallbacks: the fold stores only Assess and
 //                      Correct events in the corresponding collections.
