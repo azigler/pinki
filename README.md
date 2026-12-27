@@ -27,7 +27,7 @@ reports `pinki 0.6.0`, so check `pinki promise --help` for `--within`, not the v
 
 ## Start a ledger and declare a promise
 
-Run these examples in order, in ONE shell session, in an empty directory. The later
+Start one Bash session in an empty directory. Run the examples in order. Later
 blocks reuse `PINKI_LEDGER` and `$id` from this one. An agent tool that starts a fresh
 shell per call must re-export `PINKI_LEDGER` and pass the id literally.
 The first `promise` creates the file. It prints an id, a tab, and the computed state.
@@ -65,9 +65,9 @@ pinki ls --json
 
 `show` gives one promise, its current deadline, resolution, corrections, and assessments.
 Satisfied promises show `satisfied (on time)` or `satisfied (late)` in human `show`
-and `ls`. `show --json` and both export formats include `on_time`: true when the
-winning resolve timestamp is at or before the **current** `until`, after
-amends. A correction relabels the outcome but keeps that original resolve instant.
+and `ls`. In `show --json` and both export formats, `on_time` is true when the
+winning resolve timestamp is at or before `effective_until` if present, otherwise
+the current `until`. A correction relabels the outcome but keeps that resolve instant.
 Other states omit `on_time`, following the optional-field convention. If a needed
 instant is unreadable, the fact is omitted and human output prints plain `satisfied`;
 reads still succeed. Export keeps `original_until` and `summary.states.satisfied`.
@@ -117,15 +117,16 @@ pinki show "$id" --waiters --json
 If `on` names an id absent from this ledger, the promise appears as a root
 marked `unknown antecedent` in text and `unknown_antecedent` in tree JSON.
 
-A dependent promise has no honest date, because it is owed when the antecedent is
-satisfied. Add `--within 24h` (or `30s`, `45m`, `2d`, `1w`, `PT24H`) to say how long
-after that moment it is due; pinki stores one canonical form (`P1D`). `--until` stays
-required as the outer bound: the horizon is the earlier of `--until` and the later of
-the antecedent's satisfaction and this promise's declaration, plus `--within`. The
-promise is never overdue before the antecedent is satisfied. `show`, `export`, `ls`
-and the `a2a` blocks print the computed `effective_until` once it is known; `amend`
-moves `--until` only. To get more time after the relative horizon binds, resolve the
-promise and declare it again.
+A dependent promise has no honest date of its own, because it is owed when the
+antecedent is satisfied. `--within 24h` says how long after that moment it is due.
+It requires both `--on` and `--until`. On stdin, put `within` inside the
+record. pinki stores `24h` or `PT24H` as `P1D`. It also accepts `30s`, `45m`, `2d` and `1w`.
+The clock starts at the later of the antecedent's satisfaction and this promise's
+declaration. The promise is due after that interval or at `--until`, whichever
+comes first. It cannot be overdue before the antecedent is satisfied.
+`show`, `export`, `ls` and both `a2a task` versions show `effective_until` once known.
+`amend` moves only `--until`. To extend the interval, resolve the promise and
+declare a new one with a new id.
 
 ```sh
 pinki promise "Announce the reviewed schema" \
@@ -195,9 +196,9 @@ Resolve each round on its own. The next round becomes owed when the previous rou
 is satisfied. pinki does not schedule or renew promises.
 
 If a round ends unsatisfied (`cancelled`, `released`, `lapsed`, `refused`, or
-`expired`), every round declared `--on` it becomes `expired`, down the whole
-chain, with no warning. To continue the series, declare the next round `--on`
-the last satisfied round, or without `--on` if none was satisfied. The
+`expired`), unresolved rounds become `expired` up to the next resolved round.
+That round keeps its own resolution. To continue, declare the next round
+`--on` the last satisfied round, or without `--on` if none was satisfied. The
 unsatisfied round stays in the ledger as the record.
 
 Here `$id` is the review already satisfied above; its next round is born
@@ -240,7 +241,8 @@ than two rounds. `ls --tree --all` shows the chain, including resolved rounds.
 | `2` | Malformed input or CLI usage. |
 
 Errors go to stderr. `ls`, `show`, `export`, and `a2a task` exit 1 if the
-ledger file is missing; an existing empty file reads as empty (exit 0).
+ledger file is missing. On an existing empty ledger, `ls` and `export` exit 0.
+`show ID` and `a2a task --seat SEAT ID` exit 1 because the id is unknown.
 
 ## Teach another agent
 
@@ -288,8 +290,9 @@ requested id order (the ids come from the ledger):
 ```
 
 `ledger_ref` covers the whole ledger, so any write anywhere changes it.
-`record_ref` covers only this promise's own history: re-read when `ledger_ref`
-differs, and treat a held copy as changed only when `record_ref` differs
+`record_ref` covers this promise's history and each antecedent's declarations,
+resolutions and corrections. Re-read when `ledger_ref` differs. The promise changed
+only if `record_ref` differs, but time alone can still make it `overdue`
 ([A2A-EXTENSION.md](docs/A2A-EXTENSION.md) has the rule).
 `record_ref` is on `main` and not yet in a release: v0.6.0 emits only `ledger_ref`.
 To get it now, install from `main` (no `--tag`):
@@ -300,10 +303,10 @@ not the version. It ships in the next release.
 Pass more ids to carry more records in the same array. These are pinki promise
 fields, not A2A Task status. An open promise has a computed open `state` and
 `resolution: null`. `--node` defaults to
-`PINKI_NODE`, then the short host name; `--seat` is required. To read a v0 block
-for one minor release, use `pinki a2a card --ext v0` or
-`pinki a2a task --ext v0 ID`. v0 is deprecated and will be removed in the
-next minor release.
+`PINKI_NODE`, then the short host name. `--seat` is required. For v0, use
+`pinki a2a card --ext v0` or `pinki a2a task --ext v0 ID`.
+v0 is deprecated. It will be removed in a later minor release.
+The changelog of the preceding release will announce the removal.
 
 `pinki a2a` writes JSON to stdout; your A2A client sends it. pinki makes no network calls.
 

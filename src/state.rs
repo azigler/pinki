@@ -338,8 +338,8 @@ impl<'a> Fold<'a> {
 
 /// Fold a ledger into states, as of `now`.
 ///
-/// `now` is injected, never read from the clock: §6 — pinki "has no clock of its own
-/// — it reads `until` and compares it to `now` when you ask."
+/// `now` is injected, never read from the clock: §6 — pinki "compares the deadline
+/// (§3) to `now` when you ask."
 ///
 /// Four tolerances, all of them because §4 says two ledgers may be concatenated into
 /// a joined view and §7 makes that join the whole point of the format:
@@ -730,9 +730,9 @@ impl<'a> Solver<'a, '_> {
                 continue;
             };
 
-            // Rule 2, the unknown-antecedent case: §3's table reads "`on` is set and
-            // the antecedent is not yet satisfied", and an id this ledger has never
-            // heard of has certainly not satisfied. Conditional is also the safe
+            // Rule 2, the unknown-antecedent case: §3's table reads "unresolved and
+            // waiting on an open or unknown antecedent", and an id this ledger has
+            // never heard of has certainly not satisfied. Conditional is also the safe
             // reading — it keeps the promise open and visible rather than quietly
             // filing it as expired on the strength of a missing line.
             if !self.records.contains_key(antecedent) {

@@ -2,7 +2,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-real_python=$(command -v python3)
+REAL_PYTHON=$(command -v python3)
+export REAL_PYTHON
 mkdir -p "$root/target"
 scratch=$(mktemp -d "$root/target/release-prechecks.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
@@ -10,12 +11,23 @@ fixture="$scratch/fixture"
 mkdir -p "$fixture/tools" "$fixture/scripts" "$scratch/bin"
 cp "$root/tools/release-prep.sh" "$fixture/tools/"
 cp "$root/tools/uncovered-lines.py" "$fixture/tools/"
-cp "$root/Cargo.toml" "$root/CHANGELOG.md" "$fixture/"
+cp "$root/Cargo.toml" "$root/Cargo.lock" "$root/CHANGELOG.md" "$fixture/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture/scripts/check-readme.sh"
 cat > "$scratch/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
+if [[ $1 != fmt && " $* " != *" --locked "* ]]; then
+  printf 'missing --locked on cargo %s\n' "$*" >&2
+  exit 1
+fi
 if [[ ${FAIL_BUILD:-0} == 1 && ${1:-} == build ]]; then
   exit 7
+fi
+if [[ $1 == test ]]; then
+  case ${DRIFT:-} in
+    head) git commit -q --allow-empty -m drift || exit 1 ;;
+    tracked) printf '\n# drift\n' >> scripts/check-readme.sh ;;
+    manifest) printf '\n# drift\n' >> Cargo.toml ;;
+  esac
 fi
 exit 0
 EOF
@@ -26,17 +38,19 @@ if [[ ${1:-} == tools/uncovered-lines.py ]]; then
     exec "$REAL_PYTHON" "$1" --check --report "$BAD_REPORT"
   fi
   if [[ ${COVERAGE_RESULT:-0} == 1 ]]; then
+    exec "$REAL_PYTHON" -c 'raise RuntimeError("checker crashed")'
+  fi
+  if [[ ${COVERAGE_RESULT:-0} == 4 ]]; then
     printf 'comment block is STALE\n'
-    exit 1
+    exit 4
   fi
   if [[ ${COVERAGE_RESULT:-0} == 2 ]]; then
     printf 'uncovered set changed\n' >&2
     exit 2
   fi
 fi
-if [[ ${MAKE_BUMP:-0} == 1 && ${1:-} == - ]]; then
-  printf '\n# fixture bump\n' >> Cargo.toml
-  printf '\nfixture bump\n' >> CHANGELOG.md
+if [[ ${1:-} == - ]]; then
+  exec "$REAL_PYTHON" "$@"
 fi
 exit 0
 EOF
@@ -76,7 +90,7 @@ git -C "$fixture" remote set-url origin "$fixture"
 printf '\377' > "$scratch/invalid-report"
 set +e
 output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" \
-  REAL_PYTHON="$real_python" CHECKER_BAD_REPORT=1 BAD_REPORT="$scratch/invalid-report" \
+  CHECKER_BAD_REPORT=1 BAD_REPORT="$scratch/invalid-report" \
   bash "$fixture/tools/release-prep.sh" --dry-run 9.9.9 'Fixture release' 2>&1)
 status=$?
 set -e
@@ -89,6 +103,18 @@ printf 'dry run rejects a checker crash from an invalid UTF-8 report\n'
 
 set +e
 output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" COVERAGE_RESULT=1 \
+  bash "$fixture/tools/release-prep.sh" --dry-run 9.9.9 'Fixture release' 2>&1)
+status=$?
+set -e
+[[ $status == 1 && $output == *'RuntimeError: checker crashed'* && \
+   $output == *'FAIL (dry run, continuing): tools/uncovered-lines.py --check'* ]] || {
+  printf 'a Python crash must fail the dry run\n%s\n' "$output" >&2
+  exit 1
+}
+printf 'dry run rejects an unhandled Python error\n'
+
+set +e
+output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" COVERAGE_RESULT=4 \
   bash "$fixture/tools/release-prep.sh" --dry-run 9.9.9 'Fixture release' 2>&1)
 status=$?
 set -e
@@ -122,12 +148,43 @@ set -e
 }
 printf 'recent release warns without refusal\n'
 
+# Each clone starts clean and has a separate origin.
+check_prep() {
+  local scenario=$1 expected=$2 message=$3 status=0 output
+  shift 3
+  local repo="$scratch/$scenario"
+  git clone -q "$fixture" "$repo"
+  git -C "$repo" config user.name Test
+  git -C "$repo" config user.email test@example.invalid
+  case $scenario in
+    ahead) git -C "$repo" commit -q --allow-empty -m ahead ;;
+    restart)
+      printf '\n# changed\n' >> "$fixture/tools/release-prep.sh"
+      git -C "$fixture" commit -qm update -- tools/release-prep.sh
+      ;;
+  esac
+  output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" DRIFT="$scenario" \
+    bash "$repo/tools/release-prep.sh" "$@" 9.9.9 'Fixture release' 2>&1) || status=$?
+  [[ $status == "$expected" && $output == *"$message"* ]] || {
+    printf '%s: expected exit %s and "%s", got %s\n%s\n' "$scenario" "$expected" "$message" "$status" "$output" >&2
+    exit 1
+  }
+  printf 'release prep: %s passed\n' "$scenario"
+}
+
+check_prep clean 0 'Release prep for v9.9.9 is done'
+check_prep ahead 1 'FAIL: sync with origin/main'
+check_prep head 1 'FAIL: HEAD still matches fetched origin/main'
+check_prep tracked 1 'FAIL: only release files changed'
+check_prep manifest 1 'FAIL (dry run, continuing): only release files changed' --dry-run
+check_prep restart 1 'Restart release prep'
+
 set +e
-output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" MAKE_BUMP=1 FAIL_BUILD=1 \
+output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" FAIL_BUILD=1 \
   bash "$fixture/tools/release-prep.sh" 9.9.9 'Fixture release' 2>&1)
 status=$?
 set -e
-[[ $status == 1 && $output == *'Restore release edits: git checkout -- Cargo.toml CHANGELOG.md'* ]] || {
+[[ $status == 1 && $output == *'Restore release edits: git checkout -- Cargo.toml Cargo.lock CHANGELOG.md'* ]] || {
   printf 'failed build must name the exact restore command\n%s\n' "$output" >&2
   exit 1
 }

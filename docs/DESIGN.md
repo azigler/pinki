@@ -44,7 +44,7 @@ One record type. A promise.
 | `to` | yes | The **creditor** — who is owed. |
 | `on` | no | Antecedent: the `id` of another promise. Absent means born owed. |
 | `until` | yes | Deadline, ISO-8601. With `within`, the debtor's outer bound: "at the latest". |
-| `within` | no | With `on` only: an ISO-8601 duration (`P1D`, `PT45M`, `P2D`) that runs from the moment the antecedent is satisfied. See below. |
+| `within` | no | With `on` only. An ISO-8601 duration (`P1D`, `PT45M`, `P2D`) from the later of antecedent satisfaction and this declaration. |
 | `task` | no | The A2A `Task.id` this promise is *about*, when there is one. |
 | `meta` | no | An opaque object, carried and never interpreted. See below. |
 
@@ -88,7 +88,7 @@ by the fold or by anything else.
 
 Both halves are load-bearing. A system adopting pinki already has rows carrying
 provenance — which component declared this, on whose behalf, under which policy,
-citing what — and the seven fields above have nowhere to put any of it. With no door,
+citing what — and the other fields above have nowhere to put any of it. With no door,
 adoption means projecting all of that away at the seam, and §4's "the log is the whole
 system" quietly becomes *most* of it. With the door in the wrong place — a field the
 fold consults — §3's "any two implementations produce the same answer" stops being
@@ -120,10 +120,8 @@ which is issue #6 itself). See the CHANGELOG's Compatibility section for the ful
 transcript.
 
 One honest limit. `meta` is held as a JSON object and re-emitted with its keys
-**sorted**, so key order is canonicalised on the first write. Values, types and
-nesting survive exactly, and JSON objects are unordered by definition, so nothing is
-lost that the format ever promised to keep — but if you are diffing bytes, diff them
-against the first write rather than against your input.
+**sorted**. A number can change form or lose precision on a round trip.
+Store values that must stay exact as strings.
 
 A second honest limit, in the same spirit: if your input JSON repeats a key inside
 `meta`, the parser keeps only the last occurrence (`serde_json`'s documented
@@ -212,7 +210,7 @@ spelling: `P<n>D` if the count divides by 86400, else `PT<n>H` if by 3600, else
 
 A promise with `within` has two phases:
 
-1. **Before X is satisfied** the rules are the ones in §3 for any dependent: it is
+1. **Before X is satisfied** an unresolved dependent is
    `conditional`, never `overdue` (even past `until`), and it is `expired` when X ends
    unsatisfied. There is no computed horizon yet.
 2. **Once X is satisfied** the relative clock starts at `t0 = max(t_sat, declared)`.
@@ -221,10 +219,9 @@ A promise with `within` has two phases:
    `ts` of that `correct`. `declared` is the dependent's own declaration `ts`. The
    **effective horizon** is `min(until, t0 + within)`, and `overdue`, `on_time` and the
    `lapsed` check all read against it. So a dependent declared after X was satisfied
-   gets its full `within` from its own birth, and a `correct` that turns a lapsed X
-   satisfied gives the dependent its full `within` from the correction (until then it
-   was `expired`, as the `on` rules say). A `correct` that leaves X satisfied keeps the
-   earlier `t_sat`; one that moves X away from satisfied ends the clock.
+   gets its full `within` from its own birth. A `correct` that leaves X satisfied keeps the
+   earlier `t_sat`. Losing satisfaction stops the clock. Regaining it sets a new
+   `t_sat` at that correction.
 
 `until` stays required, so §1's "a promise without a deadline is a wish" still holds,
 and so does every old reader: a build that does not know `within` ignores the key and
@@ -235,18 +232,16 @@ amend if the ceiling itself moves.
 What the other rules say, with no new rule added:
 
 - X is `cancelled`, `released`, `refused`, `lapsed` or `expired`: the existing `on`
-  rule applies and the dependent is `expired`. No effective horizon is computed.
-- X is `overdue`: X is late, not ended, so the dependent stays `conditional`.
+  rule makes an unresolved dependent `expired`. No effective horizon is computed.
+- X is `overdue`: an unresolved dependent stays `conditional`.
 - `amend` moves `until` only. `within` never changes; to change it, declare a new
   promise. After an amend the effective horizon is `min(new until, t0 + within)`. Once
-  `t0 + within` is the earlier of the two, a later `--until` changes nothing: the amend
-  still appends and prints one `pinki: warning:` line saying so. To get more time after
-  the relative horizon binds, resolve the promise and declare it again.
-- A `within` on a promise with no `on`, or one that cannot be parsed in a hand-written
-  ledger, is ignored by the fold, which then reads `until` as before. A promise that
-  waits on itself has no horizon.
+  `t0 + within` is earlier, extending `until` cannot extend the deadline.
+  The CLI then appends the amend and warns that the deadline did not move.
+- Without a distinct, satisfied antecedent, or if a required instant or duration
+  cannot be read or the addition overflows, the fold uses `until` alone.
 
-`show` prints `within` and, once X is satisfied, `effective`. `effective_until` is the
+`show` prints `within` and, once known, `effective`. `effective_until` is the
 computed absolute instant, absent before X is satisfied and absent for a promise with
 no `within`. It is in `show --json`, `export`, `ls --json` rows (flat and `--tree`) and
 both `a2a` blocks, as a sibling of `state` and never inside the verbatim record; `ls`
@@ -330,19 +325,21 @@ pinki splits those states into two kinds, and **the split is the design**:
 
 ### Computed states — arithmetic, everyone agrees
 
-Given the record and the log, any two implementations produce the same answer.
+Given the same log and `now`, any two implementations produce the same answer.
+The deadline is `effective_until` when present, otherwise the current `until`.
+A promise's own resolution, as corrected, takes precedence over its antecedent.
 
 | State | When |
 |---|---|
-| `conditional` | `on` is set and the antecedent is not yet satisfied |
-| `detached` | Owed now. Either no `on`, or the antecedent is satisfied |
-| `overdue` | `detached`, unresolved, and `now > until` (with `within`: `now >` the effective horizon, `min(until, t0 + within)`) |
-| `satisfied` | Resolved by the debtor, with evidence |
-| `cancelled` | Resolved by the debtor, with a reason |
-| `released` | Resolved by the creditor letting the debtor off |
-| `lapsed` | Resolved after the current horizon passed; the work can no longer be done |
+| `conditional` | Unresolved and waiting on an open or unknown antecedent |
+| `detached` | Owed, unresolved and not known to be overdue |
+| `overdue` | Owed, unresolved and `now > deadline` |
+| `satisfied` | Work completed with evidence |
+| `cancelled` | Work cancelled with a reason |
+| `released` | The creditor lets the debtor off |
+| `lapsed` | A party reports that the deadline passed and the work can no longer be done |
 | `refused` | Resolved by the debtor saying the work will not be done |
-| `expired` | The antecedent ended without being satisfied — never became owed |
+| `expired` | Unresolved and the antecedent ended without being satisfied |
 
 ### Asserted states — speech acts, attributed to whoever said them
 
@@ -353,7 +350,7 @@ Given the record and the log, any two implementations produce the same answer.
 **`overdue` is a fact. `violated` is a judgment.** The gap between them is where
 every honest design in this space either succeeds or lies.
 
-`now > until` is arithmetic; two implementations that disagree about it have a bug.
+`now > deadline` is arithmetic; two implementations that disagree about it have a bug.
 "This promise was broken" is an assessment: it depends on what counts as done, on
 context the record does not carry, and on who is doing the assessing.
 
@@ -415,9 +412,9 @@ pinki does not model. Declare each round as a new promise with `--on` set to the
 previous round's id, and resolve each round on its own. This keeps the dependency
 rule: the next round becomes owed only when the previous round is satisfied.
 If a round ends unsatisfied (`cancelled`, `released`, `lapsed`, `refused`, or
-`expired`), every round declared `--on` it becomes `expired`, down the whole
-chain, with no warning. To continue the series, declare the next round `--on`
-the last satisfied round, or without `--on` if none was satisfied. The
+`expired`), unresolved rounds become `expired` up to the next resolved round.
+That round keeps its own resolution. To continue, declare the next round
+`--on` the last satisfied round, or without `--on` if none was satisfied. The
 unsatisfied round stays in the ledger as the record.
 Read direct dependents with `show`, longer chains with `show ID --waiters`,
 and the full tree with `ls --tree --all`.
@@ -451,11 +448,9 @@ would mislabel history written by another tool. `show --json` and `ls --json` ex
 the declaration's `ts` and `source`; `show --json` also exposes `source` on each
 horizon, resolution, correction, and assessment. Text `show` labels supplied
 timestamps and prints known sources on resolution and correction history.
-The fold still uses log order, not event timestamps. So the CLI does not check that a
-supplied resolve, amend or assessment timestamp falls after its declaration: an import
-may carry clocks that disagree, and order comes from the log, never from `ts`. A
-reader that sorts by `ts` instead of log order can see a resolution before its
-promise.
+The fold selects events in log order. It compares timestamps for `effective_until`,
+`on_time` and `moved_after_dependents`. The CLI accepts supplied event times
+before the declaration. Sorting by `ts` can put a resolution before its promise.
 
 ```jsonl
 {"ts":"2026-08-28T20:14:03Z","type":"promise","id":"pnk_4f3a91","promise":"hand back a reviewed schema","by":"…/reviewer","to":"…/author","on":"pnk_0c2b77","until":"2026-09-01T17:00:00Z"}
@@ -466,12 +461,12 @@ promise.
 
 **`promise`** — speaks a promise into existence.
 
-**`amend`** — moves a promise's deadline, and nothing else. This is §8's second open
+**`amend`** — moves a promise's `until`, and nothing else. This is §8's second open
 question, settled: see §8.2 for why this shape and not the other two.
 
-The fold takes the **latest** amend's `until` as the current horizon — the one
-`overdue` is computed against, the one `ls` prints, the one that rides the A2A
-`metadata` block — and keeps **every earlier horizon**, which `show` renders in order.
+The **latest** amend sets the current `until` in `ls` and A2A `metadata`.
+With `within`, it caps the effective horizon (§1). The fold keeps
+**every earlier horizon**, which `show` renders in order.
 "This deadline moved twice, says who, when, and why" is one read of the record rather
 than an archaeology problem.
 
@@ -499,9 +494,8 @@ Four properties make this small enough to belong here:
   it records a later one.
 
 A resolved promise cannot be amended: the resolution ended it and there is no horizon
-left to move. And "latest" means last in the log, not the largest `ts` — the fold never
-compares event timestamps, because a ledger whose lines are out of order is not one
-whose clock can be trusted to sort them.
+left to move. "Latest" means last in the log, regardless of `ts`: a ledger whose lines
+are out of order is not one whose clock can be trusted to sort them.
 
 **The third extension asks a question.** On the third and each subsequent move
 of a promise's `until` to a later instant, the CLI prints one named stderr line
@@ -534,15 +528,15 @@ are usage errors (exit 2, nothing appended), even with `--automated` or an unkno
 
 | `as` | Issued by | Requires |
 |---|---|---|
-| `satisfied` | debtor | `evidence`: one or more **references**. **Non-optional.** |
-| `cancelled` | debtor | `reason`: non-empty text. |
-| `released` | creditor | nothing. Reason encouraged. |
-| `lapsed` | any party, named by `--by` | Current amended `until` has passed at the fold's `now`. Reason optional. |
+| `satisfied` | debtor by default | `evidence`: one or more **references**. **Non-optional.** |
+| `cancelled` | debtor by default | `reason`: non-empty text. |
+| `released` | creditor by default | nothing. Reason encouraged. |
+| `lapsed` | any party, named by `--by` | `now > deadline` (§3). Reason optional. |
 | `refused` | debtor, named by `--by` | Non-empty `reason`. |
 
 `lapsed` means the deadline passed and the work can no longer be done. The CLI
-refuses it at or before the current horizon, using the same `now` as the fold.
-It checks the latest amend, not the declaration's old deadline. `refused`
+checks `resolve --lapsed` against `effective_until` when present, otherwise
+the current `until`, using the same `now` as the fold. `refused`
 records the debtor saying “I will not”; another party may assess that act but
 may not issue it. These checks govern CLI writes. The fold still attributes
 and reads a hand-written event, as it does for other outcomes.
@@ -555,21 +549,20 @@ vocabulary. It fits the one-event, one-verb bloat budget while letting the
 ledger state the measured cases truthfully.
 
 A **reference** is anything that points outward at a thing another party could go and
-look at: a URL, a file path, a commit SHA, an A2A `Artifact.artifact_id`. pinki does
-not fetch it, parse it, or validate that it exists — that would require network
-access it does not have, and judgment it does not claim. It requires only that the
-field is non-empty and that its contents point somewhere rather than describe
-something.
+look at, such as a URL, file path, commit SHA or A2A `Artifact.artifact_id`.
+For satisfaction, the CLI requires at least one `--evidence` value and checks
+only that each value is non-blank. It does not fetch a reference or check that it
+exists, and it cannot tell a reference from prose: that would need network access it
+does not have, and judgment it does not claim.
 
 That is the one rule pinki is strict about, and it is strict on purpose: "done" that
 points at nothing is the exact failure this whole category of tool exists to catch.
-A prose summary is welcome in `note` (`resolve --note TEXT`); it is stored on the
-resolve event and shown by `show`, but the fold never reads it as evidence. A resolve event with an
-empty `evidence` list is malformed, and pinki says so.
+`resolve --note TEXT` stores a summary that `show` displays. It never counts as evidence.
 
-Note what pinki does *not* do: it does not verify that `by` on the resolve event
-matches `by` on the promise. It records who claimed what. Enforcement needs
-authority pinki does not have and should not pretend to — see §6.
+Note what pinki does *not* do: for `satisfied`, `cancelled` and `released` it does not
+verify that `by` on the resolve event matches a party of the promise. It records who
+claimed what. Only `refused` requires the debtor. Enforcement needs authority pinki
+does not have and should not pretend to — see §6.
 
 **`correct`** — relabels the *outcome* of the winning `resolve`. The first resolve
 still wins as the resolution record: its line, author, timestamp and evidence or
@@ -629,8 +622,7 @@ default for a key it does not know. It shows the two lines side by side, unmarke
 which is what it showed before.
 
 "After the resolution" is **log order**: an assessment appended after the winning
-`resolve` line. That is the same rule as an amend's "latest", for the same reason: the
-fold never compares event timestamps.
+`resolve` line. As with an amend's "latest", timestamps do not affect this choice.
 
 **Unknown event types.** A reader that meets a `type` it does not know keeps the line,
 says so on stderr with its line number, and folds without it. That is not the same
@@ -709,9 +701,9 @@ pinki a2a task --node box --seat reviewer pnk_4f3a91  # emit Task metadata -> st
 
 `ls` filters over computed state: `--open` is everything not in a terminal state
 (`conditional` + `detached` + `overdue`); `--overdue` is the `overdue` subset alone.
-Terminal states (`satisfied`, `cancelled`, `released`, `expired`) are excluded from
-both and shown by `--all`. Both `ls` and `show` print the **current** horizon in
-`until`; `show` additionally lists every horizon the promise has had, declaration
+Terminal states (`satisfied`, `cancelled`, `released`, `lapsed`, `refused`, `expired`)
+are excluded from both and shown by `--all`. Both `ls` and `show` print the current
+`until` and any effective horizon. `show` lists every recorded `until`, declaration
 first, once there is more than one.
 
 `ls --tree` applies the usual `ls` filters before arranging rows. If a filter
@@ -724,12 +716,12 @@ its first declared promise and prints each promise once.
 
 `export` is a read-only projection for viewers, not a new source of state. JSON is
 one `{"format":"pinki-export","version":1,"summary":…, "promises":[…]}` document;
-the summary counts the selected promises by each computed state, including zeros.
+the summary counts selected promises by state. It omits zero counts for `lapsed` and `refused`.
 JSONL is one promise object per line, with no summary or header. Each object carries
 the current and original `until`, amendments, resolution, assessments, declaration
 time, and the `meta` of every act that supplied it. `--state` is repeatable and ORed;
 the other filters combine with it, and `--since` includes declarations at its instant.
-The fold still decides state and the current horizon by ledger order. Output order is
+The fold still selects events in ledger order. Output order is
 declaration time then id, with amendment and assessment arrays ordered by event time.
 `--now` fixes the overdue boundary for reproducible output; without it, the current
 time is used as in `ls` and `show`. The local ledger path is omitted so a copied
@@ -751,8 +743,9 @@ with no corrections. The original `resolution` remains the first resolve; each c
 reason, timestamp, source when known, and evidence when supplied.
 
 Version 1 also carries `on_time` on satisfied promises, comparing the winning
-resolve instant with the current `until`. It is absent for other states or when
-an instant is unreadable. The summary includes `satisfied_on_time`, `satisfied_late`,
+resolve instant with `effective_until` if present, otherwise the current `until`.
+It is absent for other states or when an instant is unreadable.
+The summary includes `satisfied_on_time`, `satisfied_late`,
 and `satisfied_unknown` only when `states.satisfied` is positive; they sum to that
 total. Direct `dependents` omit self-links and are absent when empty.
 `moved_after_dependents` is present only when true, and absent when false or
@@ -777,12 +770,12 @@ the ledger holds; none of them re-checks its shape, because an id that could be
 declared has to be resolvable.
 
 `--meta` takes one JSON object and is accepted by every verb that writes a line —
-`promise`, `amend`, `resolve` and `assess` (§1, §4). On the stdin form of `promise` it
+`promise`, `amend`, `resolve`, `correct` and `assess` (§1, §4). On the stdin form of `promise` it
 is refused rather than ignored — the record you piped in carries its own `meta`, and
 guessing between two answers is how provenance goes missing at exactly the seam this
 field exists to keep whole.
 
-The two `a2a` verbs **only write JSON to stdout**. They do not call anything. You
+The two `a2a` verbs **only write JSON to stdout**. They make no network calls. You
 pipe them into whatever A2A client you already run — that is the whole integration
 story, and it is why there is no `a2a import`: getting data *out* of A2A is your
 client's job, and `pinki promise` reads JSON on stdin like everything else.
@@ -800,8 +793,8 @@ no state anywhere else, no daemon, and no network.
 Each of these is a real thing people will ask for. Each is a no, with a reason.
 
 - **Not a scheduler.** pinki never runs your work, retries it, or nudges anyone.
-  It has no clock of its own — it reads `until` and compares it to `now` when you
-  ask. Your orchestrator schedules; pinki records.
+  It compares the deadline (§3) to `now` when you ask.
+  Your orchestrator schedules. pinki records.
 - **Not an agent registry.** A2A AgentCards already are one. `by` and `to` are
   card identities and pinki resolves nothing.
 - **Not an SLO engine.** [OpenSLO](https://openslo.com/) exists and is good at

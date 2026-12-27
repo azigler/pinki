@@ -359,6 +359,33 @@ fn promise_creates_the_ledger_and_prints_a_minted_id() {
 }
 
 #[test]
+fn append_supplies_only_a_missing_newline() {
+    let first = FIXED_LEDGER.lines().next().unwrap();
+    let terminated = format!("{first}\n");
+    let second = r#"{"ts":"2020-01-01T00:00:00Z","source":"supplied","type":"promise","id":"b","promise":"second","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}"#;
+    for old in ["", terminated.as_str(), first] {
+        let scratch = Scratch::new();
+        scratch.touch();
+        fs::write(scratch.ledger(), old).unwrap();
+        scratch
+            .run(&[
+                "promise", "second", "--id", "b", "--by", "debtor", "--to", "creditor", "--until",
+                FUTURE, "--ts", PAST,
+            ])
+            .expect(0);
+        let prefix = if old.is_empty() { "" } else { &terminated };
+        assert_eq!(
+            fs::read(scratch.ledger()).unwrap(),
+            format!("{prefix}{second}\n").as_bytes()
+        );
+        assert_eq!(state_of(&scratch, "b"), "detached");
+        if !old.is_empty() {
+            assert_eq!(state_of(&scratch, "a"), "detached");
+        }
+    }
+}
+
+#[test]
 fn until_is_stored_normalized() {
     let scratch = Scratch::new();
     let run = scratch.run(&[
@@ -1062,7 +1089,34 @@ fn amend_counts_recorded_until_even_when_within_binds() {
         "1".as_ref(),
     );
     earlier.expect(0);
-    assert_eq!(earlier.stderr.trim(), AMEND_WARNING);
+    assert_eq!(earlier.stderr, "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn amend_succeeds_when_stderr_is_full() {
+    let scratch = Scratch::new();
+    within_pair(&scratch, "2020-02-01T00:00:00Z", "24h");
+    satisfy_x(&scratch, X_SATISFIED_AT);
+    let output = Command::new(BIN)
+        .current_dir(&scratch.dir)
+        .env("PINKI_LEDGER", scratch.ledger())
+        .env("PINKI_AMEND_ASK_AT", "1")
+        .args(["amend", "Y", "--until", FUTURE])
+        .stderr(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"Y\toverdue\n");
+    let events = scratch.events();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[3]["type"], "amend");
+    assert_eq!(events[3]["until"], FUTURE);
 }
 
 #[test]
@@ -6040,10 +6094,10 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/state.rs 717   `None => State::Detached` for a resolution that is not one.
 //                      Only `EventBody::Resolve` events enter `resolutions`, and
 //                      `Event::resolution()` returns `Some` for exactly those.
-//   src/verbs.rs 888   `_ => None` over `view.assessments`, which `fold` fills only
+//   src/verbs.rs 895   `_ => None` over `view.assessments`, which `fold` fills only
 //                      from `EventBody::Assess` events.
-//   src/verbs.rs 715  correction `--as` fallback: clap accepts only the five outcomes.
-//   src/verbs.rs 1345,1436,1462,1518  typed event fallbacks: the fold stores only
+//   src/verbs.rs 722  correction `--as` fallback: clap accepts only the five outcomes.
+//   src/verbs.rs 1352,1443,1469,1525  typed event fallbacks: the fold stores only
 //                      matching event types in these read-model fields.
 //   src/export.rs 300,324  typed event fallbacks: the fold stores only Assess and
 //                      Correct events in the corresponding collections.
@@ -6060,7 +6114,7 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //
 //   src/event.rs 731      `panic!` in `every_event_type_round_trips`.
 //   src/event.rs 931      `panic!` in `meta_survives_a_round_trip_on_every_event_type`.
-//   src/ledger.rs 443,456 `other => panic!("expected Malformed, …")`.
+//   src/ledger.rs 451,464 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
 // column is larger than this list (52 against 19). The difference is not a set of
@@ -7202,34 +7256,34 @@ fn amend_moves_until_only_and_within_stays() {
     within_pair(&scratch, "2020-02-01T00:00:00Z", "24h");
     satisfy_x(&scratch, X_SATISFIED_AT);
     // An outer bound earlier than X + 24h wins.
-    scratch
-        .run(&[
-            "amend",
-            "Y",
-            "--until",
-            "2020-01-10T06:00:00Z",
-            "--ts",
-            "2020-01-10T01:00:00Z",
-        ])
-        .expect(0);
+    let earlier = scratch.run(&[
+        "amend",
+        "Y",
+        "--until",
+        "2020-01-10T06:00:00Z",
+        "--ts",
+        "2020-01-10T01:00:00Z",
+    ]);
+    assert_eq!(earlier.expect(0).stderr, "");
     let shown = scratch.run(&["show", "Y", "--json"]).json();
     assert_eq!(shown["effective_until"], "2020-01-10T06:00:00Z");
     assert_eq!(shown["within"], "P1D");
     // Moved later again: the relative horizon is the earlier one once more.
-    scratch
-        .run(&[
-            "amend",
-            "Y",
-            "--until",
-            "2020-03-01T00:00:00Z",
-            "--ts",
-            "2020-01-10T02:00:00Z",
-        ])
-        .expect(0);
+    let later = scratch.run(&[
+        "amend",
+        "Y",
+        "--until",
+        "2020-03-01T00:00:00Z",
+        "--ts",
+        "2020-01-10T02:00:00Z",
+    ]);
+    assert_eq!(later.expect(0).stderr, "");
     let shown = scratch.run(&["show", "Y", "--json"]).json();
     assert_eq!(shown["until"], "2020-03-01T00:00:00Z");
     assert_eq!(shown["effective_until"], X_PLUS_24H);
     assert_eq!(shown["within"], "P1D");
+    let unchanged = scratch.run(&["amend", "Y", "--until", FUTURE]);
+    assert_eq!(unchanged.expect(0).stderr.trim(), AMEND_WARNING);
 }
 
 /// The reads a ledger without any `within` must print exactly as 0.6.0 did.

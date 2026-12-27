@@ -2,7 +2,7 @@
 //!
 //! Both are pure functions from data to JSON text. Nothing here opens a socket,
 //! and that is the point: DESIGN.md §5 — "the two `a2a` verbs **only write JSON to
-//! stdout**. They do not call anything." Getting the block to an A2A peer is your
+//! stdout**. They make no network calls." Getting the block to an A2A peer is your
 //! client's job.
 //!
 //! Every block is serialized straight to a string rather than through
@@ -20,7 +20,7 @@ use crate::event::{Event, EventBody};
 #[cfg(test)]
 use crate::record::Promise;
 
-/// The v0 URI remains available for one minor release.
+/// The v0 URI is deprecated. A later minor release removes it.
 pub const URI_V0: &str = "https://github.com/azigler/pinki/ext/promise/v0";
 /// v1 uses a new URI because the metadata value changes shape.
 pub const URI_V1: &str = "https://github.com/azigler/pinki/ext/promise/v1";
