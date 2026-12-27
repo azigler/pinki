@@ -265,7 +265,7 @@ if ((dry_run)); then
       return 0
     else
       status=$?
-      if ((status == 1)); then
+      if ((status == 4)); then
         printf 'would rewrite the uncovered-lines comment block in tests/cli.rs\n'
         return 0
       fi

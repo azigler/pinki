@@ -26,8 +26,11 @@ if [[ ${1:-} == tools/uncovered-lines.py ]]; then
     exec "$REAL_PYTHON" "$1" --check --report "$BAD_REPORT"
   fi
   if [[ ${COVERAGE_RESULT:-0} == 1 ]]; then
+    exec "$REAL_PYTHON" -c 'raise RuntimeError("checker crashed")'
+  fi
+  if [[ ${COVERAGE_RESULT:-0} == 4 ]]; then
     printf 'comment block is STALE\n'
-    exit 1
+    exit 4
   fi
   if [[ ${COVERAGE_RESULT:-0} == 2 ]]; then
     printf 'uncovered set changed\n' >&2
@@ -88,7 +91,19 @@ set -e
 printf 'dry run rejects a checker crash from an invalid UTF-8 report\n'
 
 set +e
-output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" COVERAGE_RESULT=1 \
+output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" REAL_PYTHON="$real_python" COVERAGE_RESULT=1 \
+  bash "$fixture/tools/release-prep.sh" --dry-run 9.9.9 'Fixture release' 2>&1)
+status=$?
+set -e
+[[ $status == 1 && $output == *'RuntimeError: checker crashed'* && \
+   $output == *'FAIL (dry run, continuing): tools/uncovered-lines.py --check'* ]] || {
+  printf 'a Python crash must fail the dry run\n%s\n' "$output" >&2
+  exit 1
+}
+printf 'dry run rejects an unhandled Python error\n'
+
+set +e
+output=$(PATH="$scratch/bin:$PATH" REAL_GIT="$(command -v git)" COVERAGE_RESULT=4 \
   bash "$fixture/tools/release-prep.sh" --dry-run 9.9.9 'Fixture release' 2>&1)
 status=$?
 set -e

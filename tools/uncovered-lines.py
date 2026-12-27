@@ -24,15 +24,14 @@ lines, and leaves the file alone. A human then decides whether the new gap is de
 
 Exit status:
     0  the set is known, and the block is current (or was just rewritten)
-    1  --check only: the set is known, but the block is stale
     2  the uncovered set changed
     3  could not evaluate (no coverage data, unparseable report, comment shape changed)
+    4  --check only: the set is known, but the block is stale
 """
 
 import sys
 
-# An import failure would otherwise exit 1 before main(), which the release dry run reads
-# as "the block is stale, would rewrite". Exit 3 (could not evaluate) instead.
+# Report import failures like other evaluation errors.
 try:
     import argparse
     import pathlib
@@ -424,7 +423,7 @@ def main() -> int:
             print(
                 f"comment block is STALE (set is the {known_line_count()} known lines; numbers moved)"
             )
-            return 1
+            return 4
         cli.write_text(new)
         print("comment block re-derived")
         return 0
