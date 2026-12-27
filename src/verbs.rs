@@ -444,9 +444,10 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
                     .filter(|pair| is_before(pair[0].until, pair[1].until))
                     .count()
             });
-        // Warn only if the relative limit already bound the old deadline.
+        // Warn only about a later `until` when the relative limit already bound.
         let binding_limit = view.relative_until.as_ref().filter(|relative| {
-            is_before(relative, &until)
+            is_before(view.until(), &until)
+                && is_before(relative, &until)
                 && view
                     .effective_until
                     .as_ref()

@@ -218,7 +218,8 @@ A promise with `within` has two phases:
    winning satisfied `resolve`, or, when X became satisfied through a `correct`, the
    `ts` of that `correct`. `declared` is the dependent's own declaration `ts`. The
    **effective horizon** is `min(until, t0 + within)`, and `overdue`, `on_time` and the
-   `lapsed` check all read against it. A `correct` that leaves X satisfied keeps the
+   `lapsed` check all read against it. So a dependent declared after X was satisfied
+   gets its full `within` from its own birth. A `correct` that leaves X satisfied keeps the
    earlier `t_sat`. Losing satisfaction stops the clock. Regaining it sets a new
    `t_sat` at that correction.
 

@@ -2,7 +2,7 @@
 //!
 //! Both are pure functions from data to JSON text. Nothing here opens a socket,
 //! and that is the point: DESIGN.md §5 — "the two `a2a` verbs **only write JSON to
-//! stdout**. They do not call anything." Getting the block to an A2A peer is your
+//! stdout**. They make no network calls." Getting the block to an A2A peer is your
 //! client's job.
 //!
 //! Every block is serialized straight to a string rather than through

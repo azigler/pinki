@@ -1089,7 +1089,7 @@ fn amend_counts_recorded_until_even_when_within_binds() {
         "1".as_ref(),
     );
     earlier.expect(0);
-    assert_eq!(earlier.stderr.trim(), AMEND_WARNING);
+    assert_eq!(earlier.stderr, "");
 }
 
 #[cfg(target_os = "linux")]
@@ -6094,10 +6094,10 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/state.rs 717   `None => State::Detached` for a resolution that is not one.
 //                      Only `EventBody::Resolve` events enter `resolutions`, and
 //                      `Event::resolution()` returns `Some` for exactly those.
-//   src/verbs.rs 894   `_ => None` over `view.assessments`, which `fold` fills only
+//   src/verbs.rs 895   `_ => None` over `view.assessments`, which `fold` fills only
 //                      from `EventBody::Assess` events.
-//   src/verbs.rs 721  correction `--as` fallback: clap accepts only the five outcomes.
-//   src/verbs.rs 1351,1442,1468,1524  typed event fallbacks: the fold stores only
+//   src/verbs.rs 722  correction `--as` fallback: clap accepts only the five outcomes.
+//   src/verbs.rs 1352,1443,1469,1525  typed event fallbacks: the fold stores only
 //                      matching event types in these read-model fields.
 //   src/export.rs 300,324  typed event fallbacks: the fold stores only Assess and
 //                      Correct events in the corresponding collections.
