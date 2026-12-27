@@ -7,7 +7,7 @@
 # What it does, in order:
 #   1. asserts you are on main with a clean tree, fast-forwards to origin/main, and that
 #      the tag v<version> does not exist yet
-#   2. bumps Cargo.toml (Cargo.lock follows the build) and restructures CHANGELOG.md:
+#   2. bumps the package version in Cargo.toml and Cargo.lock and restructures CHANGELOG.md:
 #      [Unreleased] becomes [<version>] - <date>, a new empty [Unreleased] goes above it,
 #      and the footer compare links move
 #   3. runs the gates: build --release, fmt --check, clippy -D warnings, test,
@@ -75,11 +75,13 @@ read -r -a run_prefix <<<"${PINKI_RUN_PREFIX:-}"
 
 failed=()
 bump_started=0
+fetched_main=""
+release_files=(Cargo.toml Cargo.lock CHANGELOG.md tests/cli.rs)
 
 restore_hint() {
   local path
   local touched=()
-  for path in Cargo.toml Cargo.lock CHANGELOG.md tests/cli.rs; do
+  for path in "${release_files[@]}"; do
     if ! git diff --quiet -- "$path"; then
       touched+=("$path")
     fi
@@ -127,27 +129,45 @@ check_branch() {
 
 check_clean() {
   local dirty
-  dirty=$(git status --porcelain) || return 1
+  dirty=$(git status --porcelain "$@") || return 1
   [[ -z $dirty ]] || { printf 'working tree is not clean:\n%s\n' "$dirty" >&2; return 1; }
 }
 
-sync_main() {
-  git fetch origin main || return 1
-  local ancestor_status
-  if git merge-base --is-ancestor origin/main HEAD; then
-    local ahead
-    ahead=$(git rev-list --count origin/main..HEAD) || return 1
-    ((ahead == 0)) || printf 'note: main is %s commit(s) ahead of origin/main\n' "$ahead"
-    return 0
-  else
-    ancestor_status=$?
-    ((ancestor_status == 1)) || return "$ancestor_status"
-  fi
-  if ((dry_run)); then
-    printf 'main is behind origin/main; a real run would fast-forward it\n' >&2
+check_main() {
+  local head remote
+  head=$(git rev-parse --verify HEAD) || return 1
+  remote=$(git rev-parse --verify refs/remotes/origin/main) || return 1
+  if [[ $head != "$fetched_main" || $remote != "$fetched_main" ]]; then
+    printf 'HEAD and origin/main must match the fetched commit %s\n' "$fetched_main" >&2
     return 1
   fi
-  git merge --ff-only origin/main
+}
+
+sync_main() {
+  local before changed
+  git fetch origin '+refs/heads/main:refs/remotes/origin/main' || return 1
+  fetched_main=$(git rev-parse --verify refs/remotes/origin/main) || return 1
+  before=$(git rev-parse --verify HEAD) || return 1
+  if ((!dry_run)) && [[ $before != "$fetched_main" ]]; then
+    git merge --ff-only "$fetched_main" || return 1
+    changed=$(git diff --name-only "$before" HEAD -- tools/release-prep.sh) || return 1
+    if [[ -n $changed ]]; then
+      printf 'tools/release-prep.sh changed during fast-forward. Restart release prep.\n' >&2
+      return 1
+    fi
+  fi
+  check_main
+}
+
+check_release_edits() {
+  local path
+  local paths=(.)
+  if ((!dry_run)); then
+    for path in "${release_files[@]}"; do
+      paths+=(":(top,exclude)$path")
+    done
+  fi
+  check_clean --untracked-files=no -- "${paths[@]}"
 }
 
 check_tag_free() {
@@ -184,7 +204,7 @@ step 'release spacing' warn_recent_release
 
 # --- 2. version bump and CHANGELOG ------------------------------------------------
 
-# edit_release_files [--write]: bump Cargo.toml and restructure CHANGELOG.md. Without
+# edit_release_files [--write]: bump the package version and cut CHANGELOG.md. Without
 # --write, check that every anchor is present and change nothing.
 edit_release_files() {
   python3 - "$version" "$date_stamp" "$@" <<'PY'
@@ -201,6 +221,16 @@ text, n = re.subn(r'(?m)^version = "[^"]*"$', f'version = "{version}"', text, co
 if n != 1:
     sys.exit('Cargo.toml: no `version = "..."` line to bump')
 cargo_new = text
+
+lock = pathlib.Path("Cargo.lock")
+lock_new, n = re.subn(
+    r'(?m)^name = "pinki"\nversion = "[^"]*"$',
+    f'name = "pinki"\nversion = "{version}"',
+    lock.read_text(),
+    count=1,
+)
+if n != 1:
+    sys.exit("Cargo.lock: no pinki version to bump")
 
 log = pathlib.Path("CHANGELOG.md")
 text = log.read_text()
@@ -228,10 +258,11 @@ text = text.replace(
 
 if write:
     cargo.write_text(cargo_new)
+    lock.write_text(lock_new)
     log.write_text(text)
-    print(f"Cargo.toml -> {version}; CHANGELOG [Unreleased] -> [{version}] - {date}")
+    print(f"Cargo.toml and Cargo.lock -> {version}; CHANGELOG [Unreleased] -> [{version}] - {date}")
 else:
-    print(f"would bump Cargo.toml to {version} and cut [{version}] - {date} from v{prev}")
+    print(f"would bump Cargo.toml and Cargo.lock to {version} and cut [{version}] - {date} from v{prev}")
 PY
 }
 
@@ -244,20 +275,17 @@ fi
 
 # --- 3. gates ---------------------------------------------------------------------
 
-# In a real run the build is not --locked: it is what carries the bump into Cargo.lock.
-if ((dry_run)); then
-  step 'cargo build --release --locked' heavy cargo build --release --locked
-else
-  step 'cargo build --release' heavy cargo build --release
+step 'cargo build --release --locked' heavy cargo build --release --locked
+if ((!dry_run)); then
   check_lock() { grep -A1 '^name = "pinki"$' Cargo.lock | grep -qx "version = \"$version\""; }
   step 'Cargo.lock carries the new version' check_lock
 fi
 step 'cargo fmt --check' cargo fmt --check
-step 'cargo clippy' heavy cargo clippy --all-targets -- -D warnings
-step 'cargo test' heavy cargo test
+step 'cargo clippy' heavy cargo clippy --locked --all-targets -- -D warnings
+step 'cargo test' heavy cargo test --locked
 step 'README examples' env PINKI_BIN=target/release/pinki bash scripts/check-readme.sh
-step 'cargo llvm-cov --summary-only' heavy cargo llvm-cov --summary-only
-step 'coverage gate (>= 97% lines)' heavy cargo llvm-cov report --fail-under-lines 97
+step 'cargo llvm-cov --summary-only' heavy cargo llvm-cov --locked --summary-only
+step 'coverage gate (>= 97% lines)' heavy cargo llvm-cov report --locked --fail-under-lines 97
 if ((dry_run)); then
   check_uncovered_dry_run() {
     local status
@@ -277,6 +305,8 @@ else
   step 'tools/uncovered-lines.py' python3 tools/uncovered-lines.py
 fi
 step 'cargo fmt --check (again)' cargo fmt --check
+step 'HEAD still matches fetched origin/main' check_main
+step 'only release files changed' check_release_edits
 
 # --- 4. stop ----------------------------------------------------------------------
 

@@ -206,7 +206,7 @@ class CouldNotEvaluate(Exception):
 
 def run_report(repo: pathlib.Path) -> str:
     proc = subprocess.run(
-        ["cargo", "llvm-cov", "report", "--show-missing-lines"],
+        ["cargo", "llvm-cov", "report", "--locked", "--show-missing-lines"],
         cwd=repo,
         capture_output=True,
         text=True,
