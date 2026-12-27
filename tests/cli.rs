@@ -926,13 +926,15 @@ fn an_explicit_id_that_is_already_declared_is_refused() {
 /// Fifteen minutes past `PAST`, so a nudge that lands here is still late.
 const PAST_PLUS_15: &str = "2020-01-01T00:15:00Z";
 
+fn january_deadline(day: usize) -> String {
+    format!("2099-01-{day:02}T00:00:00Z")
+}
+
 /// A promise poised for its third move, with two real amend events.
 fn twice_amended(scratch: &Scratch) -> String {
     let id = scratch.promise("hand back the report", "debtor", "creditor", PAST);
-    for _ in 0..2 {
-        scratch
-            .run(&["amend", &id, "--until", PAST_PLUS_15])
-            .expect(0);
+    for until in [PAST_PLUS_15, "2020-01-01T00:30:00Z"] {
+        scratch.run(&["amend", &id, "--until", until]).expect(0);
     }
     id
 }
@@ -954,8 +956,8 @@ fn amend_second_move_has_no_advice_and_counts_only_this_ids_amends() {
     scratch
         .run(&["assess", &id, "--violated", "--observer", "creditor"])
         .expect(0);
-    for _ in 0..2 {
-        let run = scratch.run(&["amend", &id, "--until", FUTURE]);
+    for until in [PAST_PLUS_15, FUTURE] {
+        let run = scratch.run(&["amend", &id, "--until", until]);
         run.expect(0);
         assert_no_amend_advice(&run);
     }
@@ -964,6 +966,103 @@ fn amend_second_move_has_no_advice_and_counts_only_this_ids_amends() {
     third.expect(0);
     assert!(third.stderr.contains("still wanted"));
     assert!(third.stderr.contains("a reason is expected"));
+}
+
+#[test]
+fn amend_three_earlier_dates_without_reasons_are_silent() {
+    let scratch = Scratch::new();
+    let id = scratch.promise("report", "debtor", "creditor", &january_deadline(4));
+    for day in (1..=3).rev() {
+        let run = scratch.run(&["amend", &id, "--until", &january_deadline(day)]);
+        run.expect(0);
+        assert_eq!(run.stderr, "");
+    }
+}
+
+#[test]
+fn amend_three_reason_changes_at_the_same_instant_are_silent() {
+    let scratch = Scratch::new();
+    let id = scratch.promise("report", "debtor", "creditor", FUTURE);
+    for reason in ["review", "revision", "approval"] {
+        let run = scratch.run(&["amend", &id, "--until", FUTURE, "--reason", reason]);
+        run.expect(0);
+        assert_eq!(run.stderr, "");
+    }
+}
+
+#[test]
+fn amend_earlier_after_two_extensions_is_silent() {
+    let scratch = Scratch::new();
+    let id = twice_amended(&scratch);
+    let run = scratch.run(&["amend", &id, "--until", PAST]);
+    run.expect(0);
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn amend_third_extension_counts_from_the_immediately_previous_date() {
+    let scratch = Scratch::new();
+    let id = twice_amended(&scratch);
+    scratch.run(&["amend", &id, "--until", PAST]).expect(0);
+    let run = scratch.run(&["amend", &id, "--until", PAST_PLUS_15]);
+    run.expect(0);
+    assert!(run.stderr.contains("third move"), "{}", run.stderr);
+    for until in [PAST_PLUS_15, PAST] {
+        let run = scratch.run(&["amend", &id, "--until", until]);
+        run.expect(0);
+        assert_eq!(run.stderr, "");
+    }
+}
+
+#[test]
+fn amend_threshold_one_skips_an_earlier_date() {
+    let scratch = Scratch::new();
+    let id = scratch.promise("report", "debtor", "creditor", FUTURE);
+    let earlier = scratch.run_with_ask_at(&["amend", &id, "--until", PAST], "1".as_ref());
+    earlier.expect(0);
+    assert_eq!(earlier.stderr, "");
+    let later = scratch.run_with_ask_at(&["amend", &id, "--until", FUTURE], "1".as_ref());
+    later.expect(0);
+    assert!(later.stderr.contains("first move"));
+    assert!(later.stderr.contains("a reason is expected"));
+}
+
+#[test]
+fn amend_skips_both_comparisons_around_an_unreadable_until() {
+    let scratch = Scratch::new();
+    let id = twice_amended(&scratch);
+    scratch.rewrite(|index, event| {
+        if index == 2 {
+            event.insert("until".into(), "unknown".into());
+        }
+    });
+    let run = scratch.run(&["amend", &id, "--until", FUTURE]);
+    run.expect(0);
+    assert_eq!(run.stderr, "");
+    assert_eq!(scratch.events()[3]["until"], FUTURE);
+    let next = scratch.run_with_ask_at(
+        &["amend", &id, "--until", &january_deadline(2)],
+        "2".as_ref(),
+    );
+    next.expect(0);
+    assert!(next.stderr.contains("second move"), "{}", next.stderr);
+}
+
+#[test]
+fn amend_counts_recorded_until_even_when_within_binds() {
+    let scratch = Scratch::new();
+    within_pair(&scratch, "2020-02-01T00:00:00Z", "24h");
+    satisfy_x(&scratch, X_SATISFIED_AT);
+    let later = scratch.run_with_ask_at(&["amend", "Y", "--until", FUTURE], "1".as_ref());
+    later.expect(0);
+    assert!(later.stderr.contains(AMEND_WARNING));
+    assert!(later.stderr.contains("first move"));
+    let earlier = scratch.run_with_ask_at(
+        &["amend", "Y", "--until", "2020-03-01T00:00:00Z"],
+        "1".as_ref(),
+    );
+    earlier.expect(0);
+    assert_eq!(earlier.stderr.trim(), AMEND_WARNING);
 }
 
 #[test]
@@ -1028,7 +1127,7 @@ fn amend_automated_third_move_is_counted_by_the_later_hand_fourth_move() {
             serde_json::json!({"automated": true, "attempt": 99}),
         );
     });
-    let fourth = scratch.run(&["amend", &id, "--until", FUTURE]);
+    let fourth = scratch.run(&["amend", &id, "--until", &january_deadline(2)]);
     fourth.expect(0);
     assert_eq!(fourth.stderr, format!("pinki: warning: fourth move of {id}: is this still wanted? resolve, release or cancel it if not.\npinki: warning: a reason is expected from move 3 on (--reason TEXT).\n"));
     assert_eq!(scratch.lines().len(), 5);
@@ -1039,7 +1138,8 @@ fn amend_threshold_zero_disables_advice_and_two_warns_on_second() {
     let scratch = Scratch::new();
     let id = scratch.promise("report", "debtor", "creditor", PAST);
     for number in 1..=11 {
-        let args = ["amend", &id, "--until", FUTURE];
+        let until = january_deadline(number);
+        let args = ["amend", &id, "--until", &until];
         let before = fs::read(scratch.ledger()).unwrap();
         let disabled = scratch.run_with_ask_at(&args, "0".as_ref());
         disabled.expect(0);
@@ -1102,7 +1202,10 @@ fn amend_empty_threshold_defaults_to_three_and_leading_zero_is_three() {
         let scratch = Scratch::new();
         let id = scratch.promise("report", "debtor", "creditor", PAST);
         for number in 1..=3 {
-            let run = scratch.run_with_ask_at(&["amend", &id, "--until", FUTURE], value.as_ref());
+            let run = scratch.run_with_ask_at(
+                &["amend", &id, "--until", &january_deadline(number)],
+                value.as_ref(),
+            );
             run.expect(0);
             if number < 3 {
                 assert_no_amend_advice(&run);
@@ -1123,7 +1226,10 @@ fn amend_threshold_one_names_first_and_later_fifth_and_tenth_moves() {
     let scratch = Scratch::new();
     let id = scratch.promise("report", "debtor", "creditor", PAST);
     for number in 1..=10 {
-        let run = scratch.run_with_ask_at(&["amend", &id, "--until", FUTURE], "1".as_ref());
+        let run = scratch.run_with_ask_at(
+            &["amend", &id, "--until", &january_deadline(number)],
+            "1".as_ref(),
+        );
         run.expect(0);
         if let Some(name) = match number {
             1 => Some("first"),
@@ -1263,7 +1369,8 @@ fn amend_feature_on_off_leaves_four_amend_read_surfaces_byte_identical() {
             .expect(0);
         let mut outputs = Vec::new();
         for number in 1..=4 {
-            let mut args = vec!["amend", id, "--until", FUTURE, "--ts", PAST];
+            let until = january_deadline(number);
+            let mut args = vec!["amend", id, "--until", &until, "--ts", PAST];
             if automated {
                 args.push("--automated");
             }
