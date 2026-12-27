@@ -343,6 +343,13 @@ fn read_incoming_from_stdin() -> Result<Incoming, Fail> {
 
 // ---------------------------------------------------------------- amend
 
+fn is_before(before: &str, after: &str) -> bool {
+    Timestamp::from_str(before)
+        .ok()
+        .zip(Timestamp::from_str(after).ok())
+        .is_some_and(|(before, after)| before < after)
+}
+
 /// Move a promise's horizon — §4's `amend` event, which is §8.2's answer to "moving a
 /// deadline".
 ///
@@ -393,7 +400,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
 
-    let (by, relative_until) = {
+    let (by, relative_until, move_number) = {
         let folded = fold(&events, now);
         let view = folded
             .get(&args.id)
@@ -429,7 +436,15 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
             }
             None => debtor,
         };
-        (by, view.relative_until.clone())
+        let move_number =
+            (!args.automated && ask_at > 0 && is_before(view.until(), &until)).then(|| {
+                1 + view
+                    .horizons
+                    .windows(2)
+                    .filter(|pair| is_before(pair[0].until, pair[1].until))
+                    .count()
+            });
+        (by, view.relative_until.clone(), move_number)
     };
 
     let missing_reason = reason.is_none();
@@ -444,11 +459,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     // the two horizons under the new `until`: the move cannot extend the horizon. The
     // amend is still recorded, since `until` is the outer bound. Advice, not a rule.
     if let Some(relative) = relative_until.as_deref() {
-        let binds = Timestamp::from_str(relative)
-            .ok()
-            .zip(Timestamp::from_str(&until).ok())
-            .is_some_and(|(relative, until)| relative < until);
-        if binds {
+        if is_before(relative, &until) {
             eprintln!(
                 "pinki: warning: {}'s horizon is set by its antecedent (t0 + within = {relative}); \
                  a later --until does not extend it.",
@@ -457,31 +468,22 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         }
     }
 
-    // This is CLI advice, not a fold rule. Count every amend for this id;
-    // meta is opaque, including on events written by automation (§1/§4).
-    if !args.automated && ask_at > 0 {
-        let number = events
-            .iter()
-            .filter(|event| matches!(&event.body, EventBody::Amend { promise, .. } if promise == &args.id))
-            .count()
-            + 1;
-        if number as u64 >= ask_at {
-            let ordinal = [
-                "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
-                "ninth", "tenth",
-            ];
-            let movement = ordinal
-                .get(number - 1)
-                .map_or_else(|| format!("move {number}"), |name| format!("{name} move"));
+    if let Some(number) = move_number.filter(|&number| number as u64 >= ask_at) {
+        let ordinal = [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+            "tenth",
+        ];
+        let movement = ordinal
+            .get(number - 1)
+            .map_or_else(|| format!("move {number}"), |name| format!("{name} move"));
+        eprintln!(
+            "pinki: warning: {movement} of {}: is this still wanted? resolve, release or cancel it if not.",
+            args.id
+        );
+        if missing_reason {
             eprintln!(
-                "pinki: warning: {movement} of {}: is this still wanted? resolve, release or cancel it if not.",
-                args.id
+                "pinki: warning: a reason is expected from move {ask_at} on (--reason TEXT)."
             );
-            if missing_reason {
-                eprintln!(
-                    "pinki: warning: a reason is expected from move {ask_at} on (--reason TEXT)."
-                );
-            }
         }
     }
 

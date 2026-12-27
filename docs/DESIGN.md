@@ -495,17 +495,17 @@ Four properties make this small enough to belong here:
   not in the fold: pinki cannot authenticate anyone, and a joined ledger may carry an
   amend written by something looser. The fold reads it and attributes it; the CLI
   refuses to write it.
-- **Deadlines move both ways.** Bringing one forward is as legitimate as pushing it
-  out, and pinki has no opinion about the direction — only about the move being
-  visible.
+- **Deadlines move both ways.** The ledger records an earlier deadline just as
+  it records a later one.
 
 A resolved promise cannot be amended: the resolution ended it and there is no horizon
 left to move. And "latest" means last in the log, not the largest `ts` — the fold never
 compares event timestamps, because a ledger whose lines are out of order is not one
 whose clock can be trusted to sort them.
 
-**The third move asks a question.** From the third amend of an id, the CLI prints
-one named stderr line asking whether the promise is still wanted. Without
+**The third extension asks a question.** On the third and each subsequent move
+of a promise's `until` to a later instant, the CLI prints one named stderr line
+asking whether the promise is still wanted. Without
 `--reason TEXT`, it prints a second line asking for a reason. Both start with
 `pinki: warning:` and print only after the append succeeds. It returns success
 and prints the same stdout report. This starts as a warning:
@@ -515,12 +515,17 @@ A weekly audit found 163 chronically extended promises, with slips up to 526 hou
 When asked whether the work was still wanted, one debtor settled all 13 of its open
 promises in one pass: two kept with honest dates, two superseded, and nine abandoned.
 
-The count lives at the CLI edge, after existing refusals. It counts **every amend
-of that id**, including automation: §8.2 treats each as the debtor's act, and §1/§4
-keep `meta` opaque with no interpretation anywhere. The fold and read output do
-not change. `--automated` skips both lines for this call only, for an escalation
-ladder or watchdog moving a horizon on a clock; it writes no extra ledger data.
-`PINKI_AMEND_ASK_AT` sets the first move that asks (`0` disables both lines; unset
+The question targets repeated delays. Bringing a deadline forward can correct
+an overly generous estimate, and changing only the reason adds no delay.
+The CLI compares each recorded `until` with the one immediately before it in log
+order, starting with the declaration, even when `--within` binds. An earlier or
+equal instant, or an unreadable instant on either side, neither counts nor
+triggers the question or the reason warning.
+
+Automated extensions count. The CLI keeps `meta` opaque and leaves the fold and
+read output unchanged. A watchdog can use `--automated` to skip both lines for
+one call. It writes no extra ledger data.
+`PINKI_AMEND_ASK_AT` sets the first extension that asks (`0` disables both lines; unset
 or empty means `3`). Non-empty values must contain only ASCII digits and fit in
 `u64`. Leading zeros are allowed; signs and whitespace are not. Invalid values
 are usage errors (exit 2, nothing appended), even with `--automated` or an unknown id.
@@ -757,9 +762,10 @@ These are optional additions: a ledger with none of these facts and no satisfied
 promises exports the same bytes as before.
 
 `amend` defaults `--by` to the debtor — the only party §8.2 admits — and refuses an
-explicit one that disagrees. `--reason` is encouraged, not required. From the third
-move, stderr asks whether the work is still wanted and warns if a reason is absent;
-the write still succeeds. `--automated` skips both lines for one clock-driven move.
+explicit one that disagrees. `--reason` is encouraged, not required. On the third
+and each subsequent move of `until` to a later instant, stderr asks whether the
+work is still wanted and warns if a reason is absent. The write still succeeds.
+`--automated` skips both lines for one clock-driven move.
 `PINKI_AMEND_ASK_AT` changes the threshold (unset or empty means `3`; `0` disables
 it). Non-empty values must be ASCII digits that fit in `u64`; leading zeros are
 allowed, signs and whitespace are not. Invalid values are usage errors. Provenance
