@@ -302,20 +302,49 @@ pub struct Writer {
     separator: String,
 }
 
-fn lock(file: &File, timeout: Duration) -> io::Result<()> {
-    let start = Instant::now();
-    let mut result = file.try_lock();
-    while matches!(result, Err(TryLockError::WouldBlock)) {
-        std::thread::sleep(Duration::from_millis(5));
-        if start.elapsed() >= timeout {
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                "timed out waiting for the ledger writer lock. Nothing was appended",
-            ));
+#[cfg(unix)]
+fn still_current(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    let named = match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+}
+
+fn locked_file(path: &Path, create: bool, timeout: Duration) -> io::Result<File> {
+    let deadline = Instant::now() + timeout;
+    let mut options = OpenOptions::new();
+    options.create(create).read(true).append(true);
+    loop {
+        let file = options.open(path)?;
+        let mut result = file.try_lock();
+        while matches!(result, Err(TryLockError::WouldBlock)) {
+            std::thread::sleep(Duration::from_millis(5));
+            check_deadline(deadline)?;
+            result = file.try_lock();
         }
-        result = file.try_lock();
+        result?;
+        // A rename while we waited can leave us locking the old file.
+        // Other platforms omit the Unix device and inode check.
+        #[cfg(unix)]
+        if !still_current(&file, path)? {
+            check_deadline(deadline)?;
+            continue;
+        }
+        return Ok(file);
     }
-    result.map_err(Into::into)
+}
+
+fn check_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            ErrorKind::TimedOut,
+            "timed out waiting for the ledger writer lock. Nothing was appended",
+        ));
+    }
+    Ok(())
 }
 
 impl Writer {
@@ -335,13 +364,7 @@ impl Writer {
         {
             fs::create_dir_all(parent).map_err(io_error(parent))?;
         }
-        let file = OpenOptions::new()
-            .create(create)
-            .read(true)
-            .append(true)
-            .open(path)
-            .map_err(io_error(path))?;
-        lock(&file, timeout).map_err(io_error(path))?;
+        let file = locked_file(path, create, timeout).map_err(io_error(path))?;
         let snapshot = if file.metadata().map_err(io_error(path))?.len() == 0 {
             Snapshot::default()
         } else {

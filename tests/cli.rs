@@ -7872,6 +7872,47 @@ fn resolve_and_assess_once() {
     assert_eq!(scratch.events().len(), 3);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_writer_follows_path() {
+    for replace in [true, false] {
+        let scratch = Scratch::new();
+        scratch.touch();
+        let path = scratch.ledger();
+        fs::write(&path, FIXED_LEDGER).unwrap();
+        let holder = fs::File::open(&path).unwrap();
+        holder.try_lock().unwrap();
+        let child = Command::new(BIN)
+            .env("PINKI_LEDGER", &path)
+            .args(DECLARE)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait for the open, without guessing how long startup takes.
+        let fds = format!("/proc/{}/fd", child.id());
+        let start = std::time::Instant::now();
+        while !fs::read_dir(&fds)
+            .unwrap()
+            .any(|entry| fs::read_link(entry.unwrap().path()).as_ref().ok() == Some(&path))
+        {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let other = scratch.dir.join("other");
+        if replace {
+            fs::copy(&path, &other).unwrap();
+            fs::rename(other, &path).unwrap();
+        } else {
+            fs::rename(&path, other).unwrap();
+        }
+        drop(holder);
+        assert!(child.wait_with_output().unwrap().status.success());
+        let events = scratch.events();
+        assert_eq!(events.len(), if replace { 4 } else { 1 });
+        assert_eq!(events.last().unwrap()["id"], "shared");
+    }
+}
+
 #[test]
 fn writer_death_releases_lock() {
     let scratch = Scratch::new();

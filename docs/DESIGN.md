@@ -803,8 +803,11 @@ no state anywhere else, no daemon, and no network.
 
 All five writing verbs take an exclusive advisory lock on the ledger file
 before reading it. The lock covers the ledger checks and append. A competing
-writer retries for up to 30 seconds, then exits 1 without appending. Closing
-the descriptor releases the lock, including on process death. Readers never
+writer retries for up to 30 seconds, then exits 1 without appending.
+On Unix, after locking, the writer compares the device and inode of the
+open file with the path. If the path changed or disappeared, it reopens
+under the same deadline. Closing the descriptor releases the lock,
+including on process death. Readers never
 lock. This requires cooperating writers on a filesystem that supports file
 locks. An older binary or an editor can still write without taking the lock.
 
