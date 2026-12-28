@@ -17,6 +17,10 @@
 //! [`crate::event::EventBody::Unknown`], warned about on stderr with its line number,
 //! and ignored by the fold. Loud, not fatal, and never silent.
 
+mod open;
+
+use crate::state::{fold, State};
+use jiff::Timestamp;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -152,9 +156,10 @@ fn resolve_path(from_env: Option<OsString>) -> PathBuf {
 /// Read the whole ledger from an explicit path. A missing file is zero events.
 pub fn read_at(path: &Path) -> Result<Vec<Event>, Error> {
     // No file means nobody has promised anything yet.
-    Ok(read_if_present(path)?
-        .map(|snapshot| snapshot.events)
-        .unwrap_or_default())
+    match read_existing_at(path, Origin::Env) {
+        Err(Error::Missing { .. }) => Ok(Vec::new()),
+        result => result,
+    }
 }
 
 /// Read the whole ledger from the configured path, for a verb that only reads. A
@@ -180,21 +185,39 @@ pub fn read_existing_snapshot() -> Result<(Vec<Event>, String), Error> {
 }
 
 fn read_existing_snapshot_at(path: &Path, origin: Origin) -> Result<(Vec<Event>, String), Error> {
-    read_if_present(path)?
-        .map(|s| (s.events, s.text))
-        .ok_or_else(|| Error::Missing {
-            path: absolute(path),
-            origin,
-        })
+    let bytes = existing_bytes(path, origin)?;
+    let snapshot = snapshot(path, &bytes, &mut io::stderr(), None)?;
+    Ok((snapshot.events, snapshot.text))
 }
 
-#[cfg(test)]
+fn existing_bytes(path: &Path, origin: Origin) -> Result<Vec<u8>, Error> {
+    match File::open(path) {
+        Ok(file) => read_bytes(file).map_err(io_error(path)),
+        Err(source) if source.kind() == ErrorKind::NotFound => Err(Error::Missing {
+            path: absolute(path),
+            origin,
+        }),
+        Err(source) => Err(io_error(path)(source)),
+    }
+}
+
+/// Only a verified copy supplies a separate total for empty-list messages.
+pub fn read_open() -> Result<(Vec<Event>, Option<usize>), Error> {
+    let from_env = std::env::var_os(ENV_VAR);
+    let origin = origin_of(from_env.as_ref());
+    read_open_at(&resolve_path(from_env), origin, &mut io::stderr())
+}
+
 fn read_open_at(
     path: &Path,
     origin: Origin,
-    _warnings: &mut dyn Write,
+    warnings: &mut dyn Write,
 ) -> Result<(Vec<Event>, Option<usize>), Error> {
-    read_existing_at(path, origin).map(|events| (events, None))
+    let bytes = existing_bytes(path, origin)?;
+    if let Some((events, count)) = open::load(path, &bytes, warnings) {
+        return Ok((events, Some(count)));
+    }
+    Ok((snapshot(path, &bytes, warnings, None)?.events, None))
 }
 
 fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
@@ -222,14 +245,6 @@ fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
     }
 }
 
-fn read_if_present(path: &Path) -> Result<Option<Snapshot>, Error> {
-    match File::open(path) {
-        Ok(file) => snapshot(path, &file, &mut io::stderr()).map(Some),
-        Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(io_error(path)(source)),
-    }
-}
-
 // Bind the marker to the exact fragment. A subsequent edit must fail just
 // like any other malformed interior line. A raw unit separator cannot occur in JSON.
 fn marker(fragment: &[u8]) -> String {
@@ -251,12 +266,43 @@ fn damaged(raw: &[u8]) -> bool {
     Event::deserialize(&mut serde_json::Deserializer::from_slice(raw)).is_err()
 }
 
-fn snapshot(path: &Path, file: &File, warnings: &mut dyn Write) -> Result<Snapshot, Error> {
-    let bytes = read_bytes(file).map_err(io_error(path))?;
+#[derive(serde::Serialize, Deserialize)]
+enum Issue {
+    Unknown(usize),
+    Torn(usize),
+}
+
+impl Issue {
+    fn warn(&self, path: &Path, warnings: &mut dyn Write) {
+        let (line, message) = match self {
+            Self::Unknown(n) => (
+                n,
+                "unknown event type, skipped — written by a \
+                newer pinki? The fold ignores it (§4); nothing was lost from the file",
+            ),
+            Self::Torn(n) => (n, "torn write, skipping damaged line"),
+        };
+        let _ = writeln!(
+            warnings,
+            "pinki: warning: {} line {line}: {message}",
+            path.display()
+        );
+    }
+}
+
+fn snapshot(
+    path: &Path,
+    bytes: &[u8],
+    warnings: &mut dyn Write,
+    mut source: Option<&mut open::Source>,
+) -> Result<Snapshot, Error> {
+    let mut offset = 0;
     let mut events = Vec::new();
     let mut text = String::new();
     let mut separator = String::new();
     for (index, raw) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
+        let start = offset;
+        offset += raw.len();
         let terminated = raw.ends_with(b"\n");
         if !terminated {
             separator.push('\n');
@@ -270,34 +316,27 @@ fn snapshot(path: &Path, file: &File, warnings: &mut dyn Write) -> Result<Snapsh
                 continue;
             }
         }
-        match line.and_then(|line| serde_json::from_str::<Event>(line).map(|event| (line, event))) {
+        let issue = match line
+            .and_then(|line| serde_json::from_str::<Event>(line).map(|event| (line, event)))
+        {
             Ok((line, event)) => {
-                // Warned per line, with its number, because "which line was that?" is
-                // the only question a reader has here — and because a ledger a newer
-                // pinki wrote should say so once per surprising line rather than once
-                // per file.
-                if event.body == EventBody::Unknown {
-                    let _ = writeln!(
-                        warnings,
-                        "pinki: warning: {} line {}: unknown event type, skipped — written by a \
-                         newer pinki? The fold ignores it (§4); nothing was lost from the file",
-                        path.display(),
-                        index + 1
-                    );
+                if let Some(input) = &mut source {
+                    input.ranges.push(start..offset - usize::from(terminated));
+                } else {
+                    text.push_str(line);
                 }
-                text.push_str(line);
+                let unknown = event.body == EventBody::Unknown;
                 events.push(event);
+                if !unknown {
+                    continue;
+                }
+                Issue::Unknown(index + 1)
             }
             Err(_) if damaged(raw) => {
                 if !terminated {
                     separator.insert_str(0, &marker(raw));
                 }
-                let _ = writeln!(
-                    warnings,
-                    "pinki: warning: {} line {}: torn write, skipping damaged line",
-                    path.display(),
-                    index + 1
-                );
+                Issue::Torn(index + 1)
             }
             Err(source) => {
                 return Err(Error::Malformed {
@@ -306,6 +345,10 @@ fn snapshot(path: &Path, file: &File, warnings: &mut dyn Write) -> Result<Snapsh
                     source,
                 })
             }
+        };
+        issue.warn(path, warnings);
+        if let Some(input) = &mut source {
+            input.issues.push(issue);
         }
     }
     Ok(Snapshot {
@@ -322,6 +365,7 @@ pub struct Writer {
     // Fields drop in declaration order. Close the file before flushing
     // warnings, even on a malformed snapshot or a refused command.
     warnings: Warnings,
+    source: open::Source,
     path: PathBuf,
     separator: String,
 }
@@ -419,10 +463,18 @@ impl Writer {
         let mut writer = Self {
             file,
             warnings: Warnings::default(),
+            source: open::Source::default(),
             path: path.to_path_buf(),
             separator: String::new(),
         };
-        let snapshot = snapshot(path, &writer.file, &mut writer.warnings.0)?;
+        let bytes = read_bytes(&writer.file).map_err(io_error(path))?;
+        let snapshot = snapshot(
+            path,
+            &bytes,
+            &mut writer.warnings.0,
+            Some(&mut writer.source),
+        )?;
+        writer.source.bytes = bytes;
         writer.separator = snapshot.separator;
         Ok((writer, snapshot.events))
     }
@@ -432,19 +484,39 @@ impl Writer {
     }
 
     /// Consume the lock with the one append based on this snapshot.
-    pub fn append(mut self, event: &Event) -> Result<(), Error> {
+    pub fn append(
+        mut self,
+        mut events: Vec<Event>,
+        event: Event,
+        now: Timestamp,
+    ) -> Result<Option<State>, Error> {
         let mut line = self.separator;
-        line.push_str(&serde_json::to_string(event).map_err(|source| Error::Encode { source })?);
+        let start = line.len();
+        line.push_str(&serde_json::to_string(&event).map_err(|source| Error::Encode { source })?);
         line.push('\n');
-        self.file
-            .write_all(line.as_bytes())
-            .map_err(io_error(&self.path))
+        let bytes = line.as_bytes();
+        self.file.write_all(bytes).map_err(io_error(&self.path))?;
+        events.push(event);
+        let folded = fold(&events, now);
+        let _ = self.source.save(
+            &self.path,
+            bytes,
+            &bytes[start..bytes.len() - 1],
+            &events,
+            &folded,
+        );
+        drop(self.file);
+        Ok(folded.state(events.last().unwrap().subject()))
     }
 }
 
 #[cfg(test)]
 fn append_at(path: &Path, event: &Event) -> Result<(), Error> {
-    Writer::open(path, true)?.0.append(event)
+    let (mut writer, events) = Writer::open(path, true)?;
+    writer.warnings.0.clear();
+    writer
+        .append(events, event.clone(), Timestamp::now())
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -714,8 +786,11 @@ mod tests {
             path: path.to_path_buf(),
             separator: String::new(),
             warnings: Warnings::default(),
+            source: open::Source::default(),
         };
-        let err = writer.append(&event).unwrap_err();
+        let err = writer
+            .append(Vec::new(), event, Timestamp::now())
+            .unwrap_err();
         assert!(err.to_string().contains("/dev/full"), "{err}");
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }

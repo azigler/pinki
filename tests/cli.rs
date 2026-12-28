@@ -8285,13 +8285,13 @@ mod open_list {
             copy.metadata().unwrap().ino()
         );
         assert_eq!(copy.metadata().unwrap().mode() & 0o077, 0);
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
         assert!(compare(&s, &copy, &["ls"]).stdout.contains("next"));
         let parent = copy.parent().unwrap();
         fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).unwrap();
         let write = s.run(&[
             "resolve",
-            &s.events()[2]["id"].as_str().unwrap(),
+            s.events()[2]["id"].as_str().unwrap(),
             "--released",
         ]);
         let read = s.run(&["ls"]);

@@ -1,9 +1,8 @@
 //! The nine verbs — DESIGN.md §5.
 //!
 //! Writers lock the ledger before reading and folding it. They release the lock
-//! on refusal or after appending one event. Readers take no lock. Nothing holds
-//! state between runs, nothing caches, and nothing touches anything but the ledger
-//! file (§5: "There is no state anywhere else, no daemon, and no network.").
+//! on refusal or after appending and refreshing the disposable open list.
+//! Readers take no lock. The ledger alone holds the state.
 //!
 //! ## Where validation lives
 //!
@@ -251,7 +250,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         .map(|s| non_blank(s, "`on`"))
         .transpose()?;
     let supplied_ts = supplied_timestamp(incoming.ts.as_deref())?;
-    let (mut writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
+    let (mut writer, events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
@@ -315,10 +314,9 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
 
     let event =
         Event::new(event_ts, EventBody::promise(record).with_meta(meta)).with_source(source);
-    writer.append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &id);
+    report(state, &id);
     Ok(())
 }
 
@@ -414,7 +412,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         .map(|by| non_blank(by, "`by`"))
         .transpose()?;
     let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
-    let (writer, mut events) = read_ledger(&args.id, "amend")?;
+    let (writer, events) = read_ledger(&args.id, "amend")?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
@@ -479,7 +477,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         EventBody::amend(&args.id, by, until, reason).with_meta(meta),
     )
     .with_source(source);
-    writer.append(&event)?;
+    let state = writer.append(events, event, now)?;
 
     if let Some(relative) = binding_limit {
         let _ = writeln!(
@@ -511,9 +509,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         }
     }
 
-    events.push(event);
-
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -537,7 +533,7 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         .map(|by| non_blank(by, "`by`"))
         .transpose()?;
     let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
-    let (writer, mut events) = read_ledger(&args.id, "resolve")?;
+    let (writer, events) = read_ledger(&args.id, "resolve")?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
@@ -609,10 +605,9 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         *slot = note;
     }
     let event = Event::new(event_ts, body.with_meta(meta)).with_source(source);
-    writer.append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -769,7 +764,7 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
     };
 
     let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
-    let (writer, mut events) = read_ledger(&args.id, "correct")?;
+    let (writer, events) = read_ledger(&args.id, "correct")?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
     {
@@ -806,9 +801,8 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         EventBody::correction(&args.id, outcome, by, reason, evidence).with_meta(meta),
     )
     .with_source(source);
-    writer.append(&event)?;
-    events.push(event);
-    report(&events, now, &args.id);
+    let state = writer.append(events, event, now)?;
+    report(state, &args.id);
     Ok(())
 }
 
@@ -836,7 +830,7 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
     let meta = meta_flag(args.meta.as_deref())?;
 
     let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
-    let (writer, mut events) = read_ledger(&args.id, "assess")?;
+    let (writer, events) = read_ledger(&args.id, "assess")?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
@@ -860,10 +854,9 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
         EventBody::assessment(&args.id, state, observer, note, supersedes).with_meta(meta),
     )
     .with_source(source);
-    writer.append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -1116,11 +1109,19 @@ fn print_graph_rows(visits: &[GraphVisit<'_, '_>], folded: &Fold<'_>) {
 }
 
 fn ls(args: LsArgs) -> Result<(), Fail> {
-    let events = read_existing_ledger()?;
-    let now = now_to_the_second();
-    let folded = fold(&events, now);
-
     let scope = args.scope();
+    let open_only = match &scope {
+        Scope::Open | Scope::Overdue => true,
+        Scope::State(state) => matches!(state.as_str(), "conditional" | "detached" | "overdue"),
+        Scope::All => false,
+    };
+    let (events, total) = if open_only {
+        ledger::read_open().map_err(|e| Fail::Op(e.to_string()))?
+    } else {
+        (read_existing_ledger()?, None)
+    };
+    let folded = fold(&events, now_to_the_second());
+    let total = total.unwrap_or_else(|| folded.len());
     let rows: Vec<&PromiseView> = folded
         .iter()
         .filter(|view| match scope {
@@ -1143,7 +1144,7 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
         if args.json {
             println!("{}", encode(&tree_json(&visits, &folded))?);
         } else if visits.is_empty() {
-            print_empty_ls(&folded);
+            print_empty_ls(total);
         } else {
             print_graph_rows(&visits, &folded);
         }
@@ -1156,7 +1157,7 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
         // stays exactly as machine-readable as it was, and the exit code stays 0 —
         // nobody having promised anything is a legitimate state, not an error. The
         // file exists to get here; a missing one already failed in the read above.
-        print_empty_ls(&folded);
+        print_empty_ls(total);
         return Ok(());
     }
 
@@ -1201,8 +1202,8 @@ pub(crate) fn flat(
     Ok(())
 }
 
-fn print_empty_ls(folded: &Fold<'_>) {
-    if folded.is_empty() {
+fn print_empty_ls(total: usize) {
+    if total == 0 {
         eprintln!(
             "pinki: the ledger at {} holds no promises",
             ledger::absolute_path().display()
@@ -1210,7 +1211,7 @@ fn print_empty_ls(folded: &Fold<'_>) {
     } else {
         eprintln!(
             "pinki: no promises match; the ledger holds {} — `pinki ls --all` shows every state",
-            folded.len()
+            total
         );
     }
 }
@@ -1950,9 +1951,8 @@ fn supplied_timestamp(supplied: Option<&str>) -> Result<Option<(String, &'static
 
 /// What every mutating verb prints: the id, a tab, and the state the ledger now folds
 /// to. One line, two fields, `cut -f1`-able.
-fn report(events: &[Event], now: Timestamp, id: &str) {
-    let folded = fold(events, now);
-    let state = folded.state(id).map(State::as_str).unwrap_or("unknown");
+fn report(state: Option<State>, id: &str) {
+    let state = state.map(State::as_str).unwrap_or("unknown");
     println!("{id}\t{state}");
 }
 

@@ -264,6 +264,7 @@ impl<'a> Fold<'a> {
     }
 
     /// Did the ledger declare no promises at all?
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
