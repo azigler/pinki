@@ -68,6 +68,10 @@ tools can depend on them, not merely read them.
 
 ### Changed
 
+- `pinki ls` can list open promises faster. Writers keep a disposable
+  `<ledger>.open` beside the ledger. Delete it at any time. Reads check the
+  entire ledger and fall back to it if the copy is missing or stale.
+
 - **Breaking change for scripts.** `a2a task --ext v0` now exits 2 if passed
   `--node` or `--seat`. Remove both flags from v0 calls.
 

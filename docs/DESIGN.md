@@ -425,6 +425,18 @@ and the full tree with `ls --tree --all`.
 
 Append-only JSONL. Five event types. State is a fold over the log.
 
+### The open list
+
+After an append, the writer can save a disposable copy at `<ledger>.open`.
+It copies the original events for open promises and their chains of antecedents,
+plus the declaration count and warning locations. The writer renames a new file
+into place under the ledger lock. Failure to save the copy leaves the append valid.
+
+For an open list, `ls` checks a version and a BLAKE3 digest covering every byte
+of the ledger and the copy's contents, then folds the copied events at the
+current time. A missing or invalid copy, or a request for terminal states,
+uses the full ledger. Reads never rebuild the copy.
+
 ### Interrupted writes
 
 Read by physical line, decoding each separately so a split UTF-8 character
@@ -804,8 +816,9 @@ ledger. Writing verbs append JSON events; read verbs print text or JSON. There i
 no state anywhere else, no daemon, and no network.
 
 All five writing verbs take an exclusive advisory lock on the ledger file
-before reading it. The lock covers the ledger checks and append. A competing
-writer retries for up to 30 seconds, then exits 1 without appending.
+before reading it. The lock covers the ledger checks, append and refresh of the
+open list. A competing writer retries for up to 30 seconds, then exits 1 without
+appending.
 On Unix, after locking, the writer compares the device and inode of the
 open file with the path. If the path changed or disappeared, it reopens
 under the same deadline. Closing the descriptor releases the lock,
@@ -838,6 +851,10 @@ Each of these is a real thing people will ask for. Each is a no, with a reason.
 - **Not the truth.** See below.
 
 ## 7. The honest limit
+
+The ledger alone is the source of truth. Copying just the ledger still copies
+the entire state. Leave `<ledger>.open` behind when copying or joining logs.
+The digest detects changes and damage. It does not authenticate a writer.
 
 Two known problems, neither of which pinki solves.
 
