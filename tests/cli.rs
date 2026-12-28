@@ -7883,3 +7883,23 @@ fn reader_skips_writer_lock() {
     scratch.run(&["show", "shared"]).expect(0);
     assert!(start.elapsed().as_secs() < 1);
 }
+
+#[test]
+fn whole_event_without_lf() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    fs::write(&path, FIXED_LEDGER.trim_end()).unwrap();
+    let run = scratch.run(DECLARE);
+    run.expect(0);
+    assert!(run.stderr.is_empty());
+    let expected = concat!(
+        r#"{"ts":"2020-01-01T00:00:00Z","source":"supplied","type":"promise","id":"shared","promise":"café","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}"#,
+        "\n",
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("{FIXED_LEDGER}{expected}")
+    );
+    scratch.run(&["show", "a"]).expect(0);
+}

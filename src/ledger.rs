@@ -193,9 +193,17 @@ fn read_existing_snapshot_at(path: &Path, origin: Origin) -> Result<(Vec<Event>,
     })
 }
 
+fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Every event in the file at `path`, or `None` when there is no file.
 fn read_if_present(path: &Path) -> Result<Option<(Vec<Event>, String)>, Error> {
-    let text = match fs::read_to_string(path) {
+    let text = match fs::File::open(path).and_then(read_bytes).and_then(|bytes| {
+        String::from_utf8(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
+    }) {
         Ok(text) => text,
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -329,6 +337,25 @@ mod tests {
                 meta: None,
             }),
         )
+    }
+
+    #[test]
+    fn second_look_sees_completed_line() {
+        // A writer finishes between the first EOF and the next read.
+        struct Growing(std::vec::IntoIter<u8>, &'static [u8]);
+        impl Read for Growing {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(byte) = self.0.next() {
+                    out[0] = byte;
+                    return Ok(1);
+                }
+                self.0 = std::mem::take(&mut self.1).to_vec().into_iter();
+                Ok(0)
+            }
+        }
+        let full = serde_json::to_vec(&promise_event("cut")).unwrap();
+        let input = Growing(full[..full.len() - 1].to_vec().into_iter(), b"}\n");
+        assert_eq!(read_bytes(input).unwrap(), [full, vec![b'\n']].concat());
     }
 
     #[test]
