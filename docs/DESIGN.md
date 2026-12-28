@@ -435,7 +435,7 @@ anything except JSON whitespace on that line, exit 1 and name the line.
 If an unterminated line has no readable event at the start,
 warn on stderr with the file and line number and keep reading the intact events.
 
-The next writer appends a record separator (byte `0x1e`), `pinki-torn-sha256:`,
+The next writer appends a unit separator (byte `0x1f`), `pinki-torn-sha256:`,
 the 64 lowercase hex digits of SHA-256 over the fragment and an LF before its
 event. This keeps every byte in place. The separator cannot occur unescaped in
 JSON. If that append also tears before the LF, the next marker covers the entire
@@ -811,7 +811,12 @@ open file with the path. If the path changed or disappeared, it reopens
 under the same deadline. Closing the descriptor releases the lock,
 including on process death. Writers release the lock before printing
 warnings or results. Readers never lock. This requires cooperating writers
-on a filesystem that supports file locks. An older binary or an editor can still write without taking the lock.
+on a filesystem that supports file locks. An older binary or an editor can
+still write without taking the lock.
+
+A pipe can report length zero even when it has input. Writers read it to
+EOF for validation. Use a regular file for appends. On Unix, writers refuse
+device files because some devices never reach EOF.
 
 ---
 

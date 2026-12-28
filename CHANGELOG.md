@@ -78,7 +78,8 @@ tools can depend on them, not merely read them.
   Other malformed lines still fail. Older builds cannot read marked fragments.
 - All five writers lock the ledger before checking it. Concurrent declarations
   and resolutions now get the same refusals as sequential ones. Writers time
-  out after 30 seconds with exit 1. Readers take no lock.
+  out after 30 seconds with exit 1. They release the lock before printing.
+  On Unix, they reopen a ledger replaced while they waited. Readers take no lock.
 - An append to a ledger whose last line has no newline keeps both events readable.
   Before, the two events ran together and no verb could read the ledger again.
 - A saved `amend` exits 0 also when its warnings cannot be written to stderr.

@@ -222,14 +222,14 @@ fn read_if_present(path: &Path) -> Result<Option<Snapshot>, Error> {
 }
 
 // Bind the marker to the exact fragment. A subsequent edit must fail just
-// like any other malformed interior line. Raw RS cannot occur in JSON.
+// like any other malformed interior line. A raw unit separator cannot occur in JSON.
 fn marker(fragment: &[u8]) -> String {
-    format!("\x1epinki-torn-sha256:{:x}", Sha256::digest(fragment))
+    format!("\x1fpinki-torn-sha256:{:x}", Sha256::digest(fragment))
 }
 
 fn marked(line: &[u8]) -> bool {
     line.iter()
-        .rposition(|&b| b == 0x1e)
+        .rposition(|&b| b == 0x1f)
         .is_some_and(|at| &line[at..] == marker(&line[..at]).as_bytes())
 }
 

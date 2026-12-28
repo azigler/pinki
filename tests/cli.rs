@@ -7716,6 +7716,9 @@ fn damage_stays_visible() {
     expect_torn(&scratch.run(DECLARE), &path, 4);
     let mut bytes = fs::read(&path).unwrap();
     assert!(bytes.starts_with(&torn));
+    let marker = &bytes[torn.len()..];
+    assert_eq!(marker[0], 0x1f);
+    assert!(marker.starts_with(b"\x1fpinki-torn-sha256:"));
     let refs = v1_refs(&scratch, "example", &["shared"]);
     let last = bytes.split_inclusive(|&b| b == b'\n').next_back().unwrap();
     assert_eq!(
