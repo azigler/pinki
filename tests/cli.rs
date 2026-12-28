@@ -7938,6 +7938,43 @@ fn waiting_writer_follows_path() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_reads_stdin_pipe() {
+    let scratch = Scratch::new();
+    scratch.run(DECLARE).expect(0);
+    let mut child = Command::new(BIN)
+        .env("PINKI_LEDGER", "/dev/stdin")
+        .args(DECLARE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fs::read(scratch.ledger()).unwrap())
+        .unwrap();
+    // Opening a pipe for both reading and appending keeps its own write
+    // end alive. Bound this test in case the reader never reaches EOF.
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 5 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("writer never reached EOF");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(err.contains("already declared"), "{err}");
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn warnings_follow_unlock() {
     use std::io::Read;

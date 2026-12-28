@@ -21,6 +21,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -197,7 +199,6 @@ fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[derive(Default)]
 struct Snapshot {
     events: Vec<Event>,
     text: String,
@@ -342,6 +343,24 @@ fn locked_file(path: &Path, create: bool, timeout: Duration) -> io::Result<File>
     options.create(create).read(true).append(true);
     loop {
         let file = options.open(path)?;
+        // A read/write pipe keeps its own write end alive, so the read
+        // would never see EOF. Keep only a reader for validation.
+        #[cfg(unix)]
+        let file = {
+            let kind = file.metadata()?.file_type();
+            // Devices such as /dev/full can supply bytes without end.
+            if kind.is_char_device() || kind.is_block_device() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "cannot use a device as a ledger",
+                ));
+            }
+            if kind.is_fifo() {
+                File::open(path)?
+            } else {
+                file
+            }
+        };
         let mut result = file.try_lock();
         while matches!(result, Err(TryLockError::WouldBlock)) {
             std::thread::sleep(Duration::from_millis(5));
@@ -394,11 +413,7 @@ impl Writer {
             path: path.to_path_buf(),
             separator: String::new(),
         };
-        let snapshot = if writer.file.metadata().map_err(io_error(path))?.len() == 0 {
-            Snapshot::default()
-        } else {
-            snapshot(path, &writer.file, &mut writer.warnings.0)?
-        };
+        let snapshot = snapshot(path, &writer.file, &mut writer.warnings.0)?;
         writer.separator = snapshot.separator;
         Ok((writer, snapshot.events))
     }
@@ -679,7 +694,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_write_that_cannot_land_is_an_io_error() {
-        let err = append_at(Path::new("/dev/full"), &promise_event("pnk_000001")).unwrap_err();
+        // Reading /dev/full produces zeros forever. Exercise the write
+        // directly, after checking that the ledger refuses the device.
+        let path = Path::new("/dev/full");
+        let event = promise_event("pnk_000001");
+        let err = append_at(path, &event).unwrap_err();
+        assert!(err.to_string().contains("device"), "{err}");
+        let writer = Writer {
+            file: OpenOptions::new().append(true).open(path).unwrap(),
+            path: path.to_path_buf(),
+            separator: String::new(),
+            warnings: Warnings::default(),
+        };
+        let err = writer.append(&event).unwrap_err();
         assert!(err.to_string().contains("/dev/full"), "{err}");
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }
