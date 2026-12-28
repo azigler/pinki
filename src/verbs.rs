@@ -1150,21 +1150,29 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
         return Ok(());
     }
 
-    if args.json {
-        let json: Vec<Row> = rows.iter().map(|view| row(view)).collect();
-        // An empty ledger prints `[]` and exits 0: nobody has promised anything, which
-        // is a legitimate state and not an error.
-        println!("{}", encode(&json)?);
-        return Ok(());
-    }
-
-    if rows.is_empty() {
+    if !args.json && rows.is_empty() {
         // Silence would be ambiguous here: an empty ledger and a filter that hid
         // everything look identical on stdout. The note goes to stderr so the table
         // stays exactly as machine-readable as it was, and the exit code stays 0 —
         // nobody having promised anything is a legitimate state, not an error. The
         // file exists to get here; a missing one already failed in the read above.
         print_empty_ls(&folded);
+        return Ok(());
+    }
+
+    flat(&rows, args.json, |line| println!("{line}"))
+}
+
+pub(crate) fn flat(
+    rows: &[&PromiseView],
+    json: bool,
+    mut emit: impl FnMut(fmt::Arguments<'_>),
+) -> Result<(), Fail> {
+    if json {
+        let json: Vec<Row> = rows.iter().map(|view| row(view)).collect();
+        // An empty ledger prints `[]` and exits 0: nobody has promised anything, which
+        // is a legitimate state and not an error.
+        emit(format_args!("{}", encode(&json)?));
         return Ok(());
     }
 
@@ -1181,14 +1189,14 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
 
     for (((view, party), label), until) in rows.iter().zip(parties.iter()).zip(&labels).zip(&untils)
     {
-        println!(
+        emit(format_args!(
             "{:<id_width$}  {:<state_width$}  {:<until_width$}  {:<party_width$}  {}",
             view.id(),
             label,
             until,
             party,
             ellipsize(&view.record.promise, 56),
-        );
+        ));
     }
     Ok(())
 }

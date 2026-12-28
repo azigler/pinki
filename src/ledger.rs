@@ -188,6 +188,15 @@ fn read_existing_snapshot_at(path: &Path, origin: Origin) -> Result<(Vec<Event>,
         })
 }
 
+#[cfg(test)]
+fn read_open_at(
+    path: &Path,
+    origin: Origin,
+    _warnings: &mut dyn Write,
+) -> Result<(Vec<Event>, Option<usize>), Error> {
+    read_existing_at(path, origin).map(|events| (events, None))
+}
+
 fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes)?;
@@ -819,5 +828,104 @@ mod tests {
         // promise — including by the id minter, which asks the log what is spoken for.
         assert_eq!(events[1].subject(), "");
         assert_eq!(events[1].ts, "2026-08-28T20:14:03Z");
+    }
+
+    #[test]
+    fn random_open_histories() {
+        use crate::event::CorrectAs;
+        use crate::state::fold;
+        use jiff::Timestamp;
+        let scratch = Scratch::new("histories");
+        let path = scratch.join("log");
+        let copy = path.with_added_extension("open");
+        let mut seed = 0x41ce_0007u32;
+        let mut pick = |n| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        let ts = "2026-08-28T20:14:03Z";
+        let now: Timestamp = ts.parse().unwrap();
+        for case in 0..2000 {
+            let mut events = vec![
+                promise_event("closed"),
+                Event::new(ts, EventBody::cancelled("closed", "a", "done")),
+            ];
+            let ids = ["a", "b", "c", "d", "e"];
+            for (i, id) in ids.iter().enumerate() {
+                let mut event = promise_event(id);
+                if let EventBody::Promise(p) = &mut event.body {
+                    if i != 0 {
+                        p.on = Some(ids[if i <= 2 { i - 1 } else { pick(ids.len()) }].into());
+                        p.within = Some(format!("PT{}S", 1 + pick(30)));
+                    }
+                }
+                events.push(event);
+            }
+            let mut tail = vec![
+                EventBody::satisfied("a", "a", vec!["ok".into()]),
+                EventBody::cancelled("b", "a", "done"),
+                EventBody::satisfied("b", "a", vec!["again".into()]),
+                EventBody::correction("b", CorrectAs::Satisfied, "a", "fixed", None),
+                EventBody::violated("b", "peer", None),
+                EventBody::amend("c", "a", "2026-08-28T20:15:00Z", None),
+                EventBody::violated("c", "peer", None),
+                EventBody::Unknown,
+            ];
+            for _ in 0..pick(6) {
+                let id = ids[pick(ids.len())];
+                tail.push(match pick(4) {
+                    0 => EventBody::cancelled(id, "a", "done"),
+                    1 => EventBody::amend(id, "a", ts, None),
+                    2 => EventBody::violated(id, "peer", None),
+                    _ => EventBody::correction(id, CorrectAs::Released, "a", "oops", None),
+                });
+            }
+            while !tail.is_empty() {
+                events.push(Event::new(ts, tail.swap_remove(pick(tail.len()))));
+            }
+            let mut bytes = Vec::new();
+            for event in &events {
+                serde_json::to_writer(&mut bytes, event).unwrap();
+                bytes.push(b'\n');
+            }
+            fs::write(&path, bytes).unwrap();
+            append_at(&path, &promise_event("last")).unwrap();
+            let mut warnings = Vec::new();
+            let (cached, count) = read_open_at(&path, Origin::Env, &mut warnings).unwrap();
+            assert_eq!(count, Some(7), "cache miss in case {case}");
+            fs::remove_file(&copy).unwrap();
+            let mut expected = Vec::new();
+            let (full, miss) = read_open_at(&path, Origin::Env, &mut expected).unwrap();
+            assert_eq!(miss, None);
+            assert_eq!(warnings, expected);
+            for seconds in [0, 15, 600] {
+                let at = Timestamp::from_second(now.as_second() + seconds).unwrap();
+                let render = |events: &[Event]| {
+                    let folded = fold(events, at);
+                    let rows: Vec<_> = folded.iter().filter(|v| v.state.is_open()).collect();
+                    let mut out = Vec::new();
+                    for json in [false, true] {
+                        crate::verbs::flat(&rows, json, |line| writeln!(out, "{line}").unwrap())
+                            .unwrap();
+                    }
+                    out
+                };
+                assert_eq!(render(&cached), render(&full), "case {case}, {at}");
+            }
+            // Flat ls does not print assessments. Check the retained history too.
+            let partial = fold(&cached, now);
+            for view in fold(&full, now).iter().filter(|v| v.state.is_open()) {
+                let mut current = Some(view.id());
+                let mut seen = std::collections::HashSet::new();
+                while let Some(id) = current.filter(|id| seen.insert(*id)) {
+                    let retained = partial.get(id).unwrap();
+                    assert!(cached
+                        .iter()
+                        .filter(|e| e.subject() == id)
+                        .eq(full.iter().filter(|e| e.subject() == id)));
+                    current = retained.record.on.as_deref();
+                }
+            }
+        }
     }
 }
