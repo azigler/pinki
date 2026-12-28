@@ -252,8 +252,9 @@ checking and appending. If two writers declare one id, only one succeeds.
 After 30 seconds waiting for the lock, a writer exits 1 without appending.
 Readers never wait for the lock or create the file.
 
-A complete last event counts even without a final newline. If that line is
-unreadable, pinki warns on stderr with the file and line number and skips it.
+A complete last event counts even without a final newline. Extra
+non-whitespace bytes after a complete event on the same line cause exit 1.
+For an incomplete last event without a newline, pinki warns on stderr with the file and line number and skips it.
 The next append marks the fragment in place by adding a checksum and newline.
 The old bytes stay visible and pinki keeps warning. Other malformed lines stop
 the command with exit 1. Older versions cannot read a ledger with marked damage.

@@ -430,7 +430,9 @@ Append-only JSONL. Five event types. State is a fold over the log.
 Read by physical line, decoding each separately so a split UTF-8 character
 cannot hide earlier events. At an unterminated line, read once more from the
 same offset in case a writer has finished. Count a readable event even without
-a final LF. Skip blank lines as usual. If the unterminated line is unreadable,
+a final LF. Skip blank lines as usual. If a readable event is followed by
+anything except JSON whitespace on that line, exit 1 and name the line.
+If an unterminated line has no readable event at the start,
 warn on stderr with the file and line number and keep reading the intact events.
 
 The next writer appends a record separator (byte `0x1e`), `pinki-torn-sha256:`,

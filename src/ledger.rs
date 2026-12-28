@@ -24,6 +24,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::event::{Event, EventBody};
@@ -231,6 +232,15 @@ fn marked(line: &[u8]) -> bool {
         .is_some_and(|at| &line[at..] == marker(&line[..at]).as_bytes())
 }
 
+fn damaged(raw: &[u8]) -> bool {
+    if let Some(line) = raw.strip_suffix(b"\n") {
+        return marked(line);
+    }
+    // The whole line failed. Decode just the first event, even if later
+    // bytes are invalid UTF-8. A missing separator is fatal, not a tear.
+    Event::deserialize(&mut serde_json::Deserializer::from_slice(raw)).is_err()
+}
+
 fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
     let bytes = read_bytes(file).map_err(io_error(path))?;
     let mut events = Vec::new();
@@ -267,7 +277,7 @@ fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
                 text.push_str(line);
                 events.push(event);
             }
-            Err(_) if !terminated || marked(&raw[..raw.len() - 1]) => {
+            Err(_) if damaged(raw) => {
                 if !terminated {
                     separator.insert_str(0, &marker(raw));
                 }

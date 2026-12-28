@@ -7731,6 +7731,31 @@ fn damage_stays_visible() {
 }
 
 #[test]
+fn whole_event_with_extra_bytes_is_fatal() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let mut lines = FIXED_LEDGER.lines();
+    let first = lines.next().unwrap().as_bytes();
+    let second = lines.next().unwrap().as_bytes();
+    for extra in [second, b" {", b"junk", b"\xff"] {
+        let bytes = [b"\n  ".as_slice(), first, extra].concat();
+        fs::write(&path, &bytes).unwrap();
+        let read = scratch.run(&["ls"]);
+        let write = scratch.run(DECLARE);
+        assert_eq!((read.code, write.code), (1, 1));
+        for run in [read, write] {
+            assert!(
+                run.stderr.contains("line 2 is not a valid pinki event"),
+                "{}",
+                run.stderr
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn terminated_damage_is_fatal() {
     let scratch = Scratch::new();
     scratch.touch();
