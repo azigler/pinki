@@ -8217,6 +8217,35 @@ mod open_list {
     }
 
     #[test]
+    fn recover_interrupted_refresh() {
+        let (s, copy) = sample();
+        let tmp = copy.with_added_extension("tmp");
+        let mut partial = fs::read(&copy).unwrap();
+        partial.truncate(MAGIC.len() + 1);
+        fs::write(&tmp, partial).unwrap();
+        let id = s.promise("after interruption", "a", "b", FUTURE);
+        assert!(!tmp.try_exists().unwrap(), "leftover copy still present");
+        let fresh = fs::read(&copy).unwrap();
+        assert!(fresh.windows(id.len()).any(|w| w == id.as_bytes()));
+    }
+
+    #[test]
+    fn preserve_foreign_temporary_file() {
+        check_collision("work.open.tmp");
+        let (s, copy) = sample();
+        let tmp = copy.with_added_extension("tmp");
+        let original = fs::read(&copy).unwrap();
+        fs::write(&tmp, b"notes").unwrap();
+        s.promise("still appended", "a", "b", FUTURE);
+        assert_eq!(fs::read(tmp).unwrap(), b"notes");
+        assert!(
+            fs::read(copy).unwrap() == original,
+            "temporary name bypassed"
+        );
+        assert!(s.run(&["ls"]).expect(0).stdout.contains("still appended"));
+    }
+
+    #[test]
     fn replace_other_copy_versions() {
         let (s, copy) = sample();
         let mut data = fs::read(&copy).unwrap();

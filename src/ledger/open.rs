@@ -115,15 +115,18 @@ impl Source {
         if path.is_symlink() {
             return Ok(());
         }
-        let tmp = copy.with_added_extension(std::process::id().to_string());
+        // The ledger lock serializes refreshes, even after a writer dies.
+        let tmp = copy.with_added_extension("tmp");
+        if existing_copy(&tmp)? {
+            fs::remove_file(&tmp)?;
+        }
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&tmp)?;
         let result = (|| {
-            file.write_all(MAGIC)?;
-            file.write_all(&[VERSION])?;
+            file.write_all(&[MAGIC, &[VERSION]].concat())?;
             file.write_all(hash.as_bytes())?;
             file.write_all(&payload)?;
             drop(file);
