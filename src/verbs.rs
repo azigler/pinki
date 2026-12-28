@@ -250,22 +250,25 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         .as_deref()
         .map(|s| non_blank(s, "`on`"))
         .transpose()?;
-    let supplied_ts = incoming
-        .ts
-        .as_deref()
-        .map(|ts| event_timestamp(Some(ts), now_to_the_second()))
-        .transpose()?;
+    let supplied_ts = supplied_timestamp(incoming.ts.as_deref())?;
     let (writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
+    // Only declarations reserve a supplied id or establish an antecedent.
+    // Neither check needs to compute every promise's current state.
+    let declared = |id: &str| {
+        events
+            .iter()
+            .any(|e| matches!(&e.body, EventBody::Promise(p) if p.id == id))
+    };
     let id = match supplied {
         // Being permissive about the *shape* is safe because uniqueness is not
         // negotiable: this is §4's first-declaration-wins guard, and it does not care
         // which space the id came from. A supplied id that collides with one pinki
         // minted earlier is refused by exactly this line.
         Some(given) => {
-            if fold(&events, now).get(&given).is_some() {
+            if declared(&given) {
                 return Err(Fail::Op(format!(
                     "`{given}` is already declared in {} — ids are stable, so pinki will not \
                      redeclare one (§4: the first declaration wins)",
@@ -288,7 +291,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         // `conditional` — "an id this ledger has never heard of has certainly not
         // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
         // and half a conversation is a normal thing to hold.
-        if fold(&events, now).get(antecedent).is_none() {
+        if !declared(antecedent) {
             eprintln!(
                 "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
                      promise as conditional on it anyway",
@@ -405,9 +408,15 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     };
     let meta = meta_flag(args.meta.as_deref())?;
 
+    let supplied_by = args
+        .by
+        .as_deref()
+        .map(|by| non_blank(by, "`by`"))
+        .transpose()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
     let (writer, mut events) = read_ledger(&args.id, "amend")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     let (by, binding_limit, move_number) = {
         let folded = fold(&events, now);
@@ -428,9 +437,8 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         }
 
         let debtor = view.record.by.clone();
-        let by = match &args.by {
+        let by = match supplied_by {
             Some(given) => {
-                let given = non_blank(given, "`by`")?;
                 if given != debtor {
                     return Err(Fail::Op(format!(
                         "`{given}` may not amend `{}`: moving a horizon is the debtor's own act, \
@@ -523,9 +531,15 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         .map(|note| non_blank(note, "--note"))
         .transpose()?;
 
+    let supplied_by = args
+        .by
+        .as_deref()
+        .map(|by| non_blank(by, "`by`"))
+        .transpose()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
     let (writer, mut events) = read_ledger(&args.id, "resolve")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     let default_by = {
         let folded = fold(&events, now);
@@ -580,10 +594,7 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         default_by
     };
 
-    let by = match args.by {
-        Some(by) => non_blank(&by, "`by`")?,
-        None => default_by,
-    };
+    let by = supplied_by.unwrap_or(default_by);
 
     let body = match outcome {
         Outcome::Satisfied(evidence) => EventBody::satisfied(&args.id, by, evidence),
@@ -757,9 +768,10 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         None
     };
 
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
     let (writer, mut events) = read_ledger(&args.id, "correct")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
     {
         let folded = fold(&events, now);
         let view = folded
@@ -822,9 +834,10 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
     let state = if args.retracted { RETRACTED } else { VIOLATED };
     let meta = meta_flag(args.meta.as_deref())?;
 
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
     let (writer, mut events) = read_ledger(&args.id, "assess")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     // An already-resolved promise may still be assessed. §4: an assessment is "never
     // terminal", and §3 wants contradicting judgments visible rather than suppressed
@@ -1902,11 +1915,12 @@ fn now_to_the_second() -> Timestamp {
 /// Allow small clock disagreement during import, without accepting future history.
 const MAX_FUTURE_SKEW_SECONDS: i64 = 300;
 
-/// Choose the event's timestamp and its honest provenance label.
-fn event_timestamp(supplied: Option<&str>, now: Timestamp) -> Result<(String, &'static str), Fail> {
+/// Check supplied history before locking. Stamp live events after the wait.
+fn supplied_timestamp(supplied: Option<&str>) -> Result<Option<(String, &'static str)>, Fail> {
     let Some(raw) = supplied else {
-        return Ok((now.to_string(), "cli"));
+        return Ok(None);
     };
+    let now = now_to_the_second();
     let parsed = Timestamp::from_str(raw.trim()).map_err(|e| {
         Fail::Usage(format!(
             "--ts `{raw}` is not an ISO-8601 instant: {e}. An event timestamp needs an offset (§4). Nothing was appended"
@@ -1922,7 +1936,7 @@ fn event_timestamp(supplied: Option<&str>, now: Timestamp) -> Result<(String, &'
     // Assessment references have one-second precision (§7). Store all new events at
     // that precision so two spellings of the same instant cannot create two names.
     let second = Timestamp::from_second(parsed.as_second()).unwrap_or(parsed);
-    Ok((second.to_string(), "supplied"))
+    Ok(Some((second.to_string(), "supplied")))
 }
 
 /// What every mutating verb prints: the id, a tab, and the state the ledger now folds

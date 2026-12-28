@@ -302,12 +302,12 @@ pub struct Writer {
     separator: String,
 }
 
-fn lock(file: &File) -> io::Result<()> {
+fn lock(file: &File, timeout: Duration) -> io::Result<()> {
     let start = Instant::now();
     let mut result = file.try_lock();
     while matches!(result, Err(TryLockError::WouldBlock)) {
         std::thread::sleep(Duration::from_millis(5));
-        if start.elapsed() >= Duration::from_secs(2) {
+        if start.elapsed() >= timeout {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
                 "timed out waiting for the ledger writer lock. Nothing was appended",
@@ -321,6 +321,14 @@ fn lock(file: &File) -> io::Result<()> {
 impl Writer {
     /// Only a declaration can create a missing ledger.
     pub fn open(path: &Path, create: bool) -> Result<(Self, Vec<Event>), Error> {
+        Self::open_with_timeout(path, create, Duration::from_secs(30))
+    }
+
+    fn open_with_timeout(
+        path: &Path,
+        create: bool,
+        timeout: Duration,
+    ) -> Result<(Self, Vec<Event>), Error> {
         if let Some(parent) = path
             .parent()
             .filter(|p| create && !p.as_os_str().is_empty())
@@ -333,7 +341,7 @@ impl Writer {
             .append(true)
             .open(path)
             .map_err(io_error(path))?;
-        lock(&file).map_err(io_error(path))?;
+        lock(&file, timeout).map_err(io_error(path))?;
         let snapshot = if file.metadata().map_err(io_error(path))?.len() == 0 {
             Snapshot::default()
         } else {
@@ -410,6 +418,22 @@ mod tests {
                 meta: None,
             }),
         )
+    }
+
+    #[test]
+    fn writer_timeout() {
+        let scratch = Scratch::new("timeout");
+        let path = scratch.join("ledger.jsonl");
+        let holder = File::create(&path).unwrap();
+        holder.try_lock().unwrap();
+        let limit = Duration::from_millis(25);
+        let start = Instant::now();
+        let err = Writer::open_with_timeout(&path, true, limit).err().unwrap();
+        assert!((limit..Duration::from_secs(2)).contains(&start.elapsed()));
+        assert!(err
+            .to_string()
+            .contains("timed out waiting for the ledger writer lock"));
+        assert!(fs::read(path).unwrap().is_empty());
     }
 
     #[test]

@@ -802,8 +802,8 @@ ledger. Writing verbs append JSON events; read verbs print text or JSON. There i
 no state anywhere else, no daemon, and no network.
 
 All five writing verbs take an exclusive advisory lock on the ledger file
-before reading it. The lock covers the fold, checks and append. A competing
-writer retries for up to two seconds, then exits 1 without appending. Closing
+before reading it. The lock covers the ledger checks and append. A competing
+writer retries for up to 30 seconds, then exits 1 without appending. Closing
 the descriptor releases the lock, including on process death. Readers never
 lock. This requires cooperating writers on a filesystem that supports file
 locks. An older binary or an editor can still write without taking the lock.

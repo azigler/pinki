@@ -7750,22 +7750,58 @@ fn terminated_damage_is_fatal() {
     }
 }
 
+fn history(rows: usize) -> String {
+    let line = FIXED_LEDGER.lines().next().unwrap();
+    (0..rows)
+        .map(|i| format!("{}\n", line.replace("\"a\"", &format!("\"seed{i}\""))))
+        .collect()
+}
+
+#[test]
+fn twenty_distinct_writers() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    fs::write(scratch.ledger(), history(18_000)).unwrap();
+    let barrier = std::sync::Barrier::new(20);
+    let start = std::time::Instant::now();
+    let runs = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..20)
+            .map(|i| {
+                let id = format!("writer{i}");
+                let (scratch, barrier) = (&scratch, &barrier);
+                scope.spawn(move || {
+                    let mut args = DECLARE.to_vec();
+                    args[3] = &id;
+                    barrier.wait();
+                    scratch.run(&args)
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    eprintln!(
+        "20 writers in {:?}, {} succeeded",
+        start.elapsed(),
+        runs.iter().filter(|r| r.code == 0).count()
+    );
+    let lines = scratch.lines();
+    for (i, run) in runs.iter().enumerate() {
+        run.expect(0);
+        assert_eq!(run.id(), format!("writer{i}"));
+        assert!(lines[18_000..]
+            .iter()
+            .any(|line| line.contains(&format!("\"id\":\"writer{i}\""))));
+    }
+    assert_eq!(lines.len(), 18_020);
+}
+
 #[test]
 fn one_writer_per_id() {
-    // Give even a fast process real history to fold after its read. Each round
-    // starts with a new file and no declaration of the contested id.
-    let seed: String = (0..128)
-        .map(|i| {
-            format!(
-                "{}\n",
-                FIXED_LEDGER
-                    .lines()
-                    .next()
-                    .unwrap()
-                    .replace("\"a\"", &format!("\"seed{i}\""))
-            )
-        })
-        .collect();
+    // Give even a fast process real history to fold after its read.
+    let seed = history(128);
     let mut failures = Vec::new();
     for round in 0..20 {
         let scratch = Scratch::new();
@@ -7837,7 +7873,7 @@ fn resolve_and_assess_once() {
 }
 
 #[test]
-fn writer_timeout_and_death() {
+fn writer_death_releases_lock() {
     let scratch = Scratch::new();
     scratch.touch();
     let path = scratch.ledger();
@@ -7849,20 +7885,8 @@ fn writer_timeout_and_death() {
         .stdout(file)
         .spawn()
         .unwrap();
-    let start = std::time::Instant::now();
-    let run = scratch.run(DECLARE);
-    let elapsed = start.elapsed();
-    let before = fs::read(&path).unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
-    run.expect(1);
-    assert!(
-        run.stderr.contains("timed out") && run.stderr.contains("lock"),
-        "{}",
-        run.stderr
-    );
-    assert!(elapsed.as_secs() < 10);
-    assert!(before.is_empty());
     scratch.run(DECLARE).expect(0);
 }
 

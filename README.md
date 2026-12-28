@@ -249,7 +249,7 @@ ledger file is missing. On an existing empty ledger, `ls` and `export` exit 0.
 
 Use the same current build for every writer. Writers lock the ledger while
 checking and appending. If two writers declare one id, only one succeeds.
-After two seconds waiting for the lock, a writer exits 1 without appending.
+After 30 seconds waiting for the lock, a writer exits 1 without appending.
 Readers never wait for the lock or create the file.
 
 A complete last event counts even without a final newline. If that line is
