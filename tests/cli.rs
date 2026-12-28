@@ -8174,6 +8174,64 @@ mod open_list {
         cached
     }
 
+    const MAGIC: &[u8] = b"pinki-open\0";
+
+    fn check_collision(name: &str) {
+        let s = Scratch::new();
+        let path = s.dir.join(name);
+        let write = || {
+            s.run_with_bare_ledger("work", DECLARE).expect(0);
+            let list = s.run_with_bare_ledger("work", &["ls"]);
+            assert!(list.expect(0).stdout.contains("shared"));
+            fs::remove_file(s.dir.join("work")).unwrap();
+        };
+
+        s.run_with_bare_ledger(name, DECLARE).expect(0);
+        let ledger = fs::read(&path).unwrap();
+        assert!(ledger.starts_with(b"{"));
+        for bytes in [&ledger[..], b"", b"notes", b"\x01other", MAGIC] {
+            fs::write(&path, bytes).unwrap();
+            write();
+            assert!(fs::read(&path).unwrap() == bytes, "{name} was replaced");
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"text").unwrap();
+        write();
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"text");
+        #[cfg(unix)]
+        {
+            let target = s.dir.join("target");
+            fs::rename(&path, s.dir.join("folder")).unwrap();
+            fs::write(&target, b"text").unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            write();
+            assert_eq!(fs::read_link(&path).unwrap(), target);
+            assert_eq!(fs::read(target).unwrap(), b"text");
+        }
+    }
+
+    #[test]
+    fn preserve_foreign_copy() {
+        check_collision("work.open");
+    }
+
+    #[test]
+    fn replace_other_copy_versions() {
+        let (s, copy) = sample();
+        let mut data = fs::read(&copy).unwrap();
+        assert!(data.starts_with(MAGIC));
+        let version = data[MAGIC.len()];
+        for other in [version - 1, version + 1] {
+            data[MAGIC.len()] = other;
+            fs::write(&copy, &data).unwrap();
+            let id = s.promise("refresh", "a", "b", FUTURE);
+            let fresh = fs::read(&copy).unwrap();
+            assert_eq!(fresh[MAGIC.len()], version);
+            assert!(fresh.windows(id.len()).any(|w| w == id.as_bytes()));
+        }
+    }
+
     #[test]
     fn scopes_and_warnings() {
         let (s, copy) = sample();
@@ -8260,7 +8318,7 @@ mod open_list {
         let start = good.windows(4).position(|w| w == b"live").unwrap();
         damaged[start..start + 4].copy_from_slice(b"edit");
         let mut newer = good.clone();
-        newer[0] += 1;
+        newer[MAGIC.len()] += 1;
         for bytes in [vec![], good[..10].to_vec(), damaged, newer] {
             fs::write(&copy, &bytes).unwrap();
             assert!(compare(&s, &copy, ls).stdout.contains("live"));

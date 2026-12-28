@@ -5,7 +5,25 @@ use crate::state::Fold;
 use std::collections::HashSet;
 use std::ops::Range;
 
+const MAGIC: &[u8] = b"pinki-open\0";
 const VERSION: u8 = 1;
+
+// Only a regular file with the complete signature and a version byte belongs
+// to us. In particular, an empty file might be a newly created ledger.
+fn existing_copy(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Ok(meta) if meta.is_file() => {
+            let mut header = [0; MAGIC.len() + 1];
+            File::open(path)?.read_exact(&mut header)?;
+            if header.starts_with(MAGIC) {
+                return Ok(true);
+            }
+        }
+        _ => {}
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
 
 // Length frames the two inputs. Include every byte, even blank or torn lines.
 fn digest(before: &[u8], append: &[u8], payload: &[u8]) -> blake3::Hash {
@@ -30,7 +48,10 @@ pub(super) fn load(
         return None;
     }
     let data = fs::read(copy).ok()?;
-    let (hash, payload) = data.strip_prefix(&[VERSION])?.split_at_checked(32)?;
+    let (hash, payload) = data
+        .strip_prefix(MAGIC)?
+        .strip_prefix(&[VERSION])?
+        .split_at_checked(32)?;
     if digest(bytes, &[], payload).as_bytes() != hash {
         return None;
     }
@@ -101,10 +122,12 @@ impl Source {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&tmp)?;
         let result = (|| {
+            file.write_all(MAGIC)?;
             file.write_all(&[VERSION])?;
             file.write_all(hash.as_bytes())?;
             file.write_all(&payload)?;
             drop(file);
+            existing_copy(&copy)?;
             fs::rename(&tmp, copy)
         })();
         if result.is_err() {
