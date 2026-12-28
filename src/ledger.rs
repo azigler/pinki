@@ -214,7 +214,7 @@ fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
 
 fn read_if_present(path: &Path) -> Result<Option<Snapshot>, Error> {
     match File::open(path) {
-        Ok(file) => snapshot(path, &file).map(Some),
+        Ok(file) => snapshot(path, &file, &mut io::stderr()).map(Some),
         Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
         Err(source) => Err(io_error(path)(source)),
     }
@@ -241,7 +241,7 @@ fn damaged(raw: &[u8]) -> bool {
     Event::deserialize(&mut serde_json::Deserializer::from_slice(raw)).is_err()
 }
 
-fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
+fn snapshot(path: &Path, file: &File, warnings: &mut dyn Write) -> Result<Snapshot, Error> {
     let bytes = read_bytes(file).map_err(io_error(path))?;
     let mut events = Vec::new();
     let mut text = String::new();
@@ -267,7 +267,8 @@ fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
                 // pinki wrote should say so once per surprising line rather than once
                 // per file.
                 if event.body == EventBody::Unknown {
-                    eprintln!(
+                    let _ = writeln!(
+                        warnings,
                         "pinki: warning: {} line {}: unknown event type, skipped — written by a \
                          newer pinki? The fold ignores it (§4); nothing was lost from the file",
                         path.display(),
@@ -282,7 +283,7 @@ fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
                     separator.insert_str(0, &marker(raw));
                 }
                 let _ = writeln!(
-                    io::stderr(),
+                    warnings,
                     "pinki: warning: {} line {}: torn write, skipping damaged line",
                     path.display(),
                     index + 1
@@ -308,8 +309,20 @@ fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
 /// death releases the lock without leaving a stale lock file.
 pub struct Writer {
     file: File,
+    // Fields drop in declaration order. Close the file before flushing
+    // warnings, even on a malformed snapshot or a refused command.
+    warnings: Warnings,
     path: PathBuf,
     separator: String,
+}
+
+#[derive(Default)]
+struct Warnings(Vec<u8>);
+
+impl Drop for Warnings {
+    fn drop(&mut self) {
+        let _ = io::stderr().write_all(&self.0);
+    }
 }
 
 #[cfg(unix)]
@@ -375,17 +388,23 @@ impl Writer {
             fs::create_dir_all(parent).map_err(io_error(parent))?;
         }
         let file = locked_file(path, create, timeout).map_err(io_error(path))?;
-        let snapshot = if file.metadata().map_err(io_error(path))?.len() == 0 {
+        let mut writer = Self {
+            file,
+            warnings: Warnings::default(),
+            path: path.to_path_buf(),
+            separator: String::new(),
+        };
+        let snapshot = if writer.file.metadata().map_err(io_error(path))?.len() == 0 {
             Snapshot::default()
         } else {
-            snapshot(path, &file)?
+            snapshot(path, &writer.file, &mut writer.warnings.0)?
         };
-        let writer = Self {
-            file,
-            path: path.to_path_buf(),
-            separator: snapshot.separator,
-        };
+        writer.separator = snapshot.separator;
         Ok((writer, snapshot.events))
+    }
+
+    pub fn warn(&mut self, message: fmt::Arguments<'_>) {
+        let _ = writeln!(self.warnings.0, "{message}");
     }
 
     /// Consume the lock with the one append based on this snapshot.

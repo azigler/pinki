@@ -251,7 +251,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         .map(|s| non_blank(s, "`on`"))
         .transpose()?;
     let supplied_ts = supplied_timestamp(incoming.ts.as_deref())?;
-    let (writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
+    let (mut writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
     let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
@@ -292,11 +292,11 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
         // and half a conversation is a normal thing to hold.
         if !declared(antecedent) {
-            eprintln!(
+            writer.warn(format_args!(
                 "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
                      promise as conditional on it anyway",
                 ledger::path().display()
-            );
+            ));
         }
     }
 
@@ -791,6 +791,7 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
             )));
         }
         if view.state.as_str() == outcome.as_str() {
+            drop(writer);
             println!(
                 "`{}` is already {}: correction is a no-op (§4); nothing was appended",
                 args.id,

@@ -7939,6 +7939,46 @@ fn waiting_writer_follows_path() {
 }
 
 #[test]
+fn warnings_follow_unlock() {
+    use std::io::Read;
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    // More than a pipe can hold. Stop draining just after the first byte.
+    let unknown = "{\"ts\":\"2020-01-01T00:00:00Z\",\"type\":\"future\"}\n";
+    fs::write(&path, unknown.repeat(10_000) + "{").unwrap();
+    let mut child = Command::new(BIN)
+        .env("PINKI_LEDGER", &path)
+        .args(DECLARE)
+        .args(["--on", "missing"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0];
+    child
+        .stderr
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    let file = fs::File::open(&path).unwrap();
+    let lock = file.try_lock();
+    drop(file);
+    let output = child.wait_with_output().unwrap();
+    lock.expect("writer still held the lock at the first warning");
+    assert!(output.status.success());
+    let warnings = String::from_utf8([first.as_slice(), &output.stderr].concat()).unwrap();
+    let lines: Vec<_> = warnings.lines().collect();
+    assert_eq!(lines.len(), 10_002);
+    assert!(lines[0].contains("line 1: unknown event type"));
+    assert!(lines[9_999].contains("line 10000: unknown event type"));
+    assert!(lines[10_000].contains("line 10001: torn write"));
+    assert!(lines[10_001].contains("declares `missing`"));
+    assert_eq!(output.stdout, b"shared\tconditional\n");
+}
+
+#[test]
 fn writer_death_releases_lock() {
     let scratch = Scratch::new();
     scratch.touch();
