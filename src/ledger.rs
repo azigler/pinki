@@ -306,13 +306,13 @@ fn lock(file: &File) -> io::Result<()> {
     let start = Instant::now();
     let mut result = file.try_lock();
     while matches!(result, Err(TryLockError::WouldBlock)) {
+        std::thread::sleep(Duration::from_millis(5));
         if start.elapsed() >= Duration::from_secs(2) {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
                 "timed out waiting for the ledger writer lock. Nothing was appended",
             ));
         }
-        std::thread::sleep(Duration::from_millis(5));
         result = file.try_lock();
     }
     result.map_err(Into::into)
@@ -569,6 +569,12 @@ mod tests {
         let scratch = Scratch::new("parentfile");
         let blocker = scratch.join("blocker");
         fs::write(&blocker, "").unwrap();
+
+        // A reader must distinguish a bad path from a missing ledger.
+        assert!(matches!(
+            read_at(&blocker.join("ledger.jsonl")),
+            Err(Error::Io { .. })
+        ));
 
         // `.pinki/` cannot be created under something that is not a directory.
         let err =
