@@ -1,7 +1,7 @@
 //! The nine verbs — DESIGN.md §5.
 //!
-//! Every verb is the same three moves: read the ledger, fold it into states at
-//! `now`, and then either print or append exactly one event. Nothing here holds
+//! Writers lock the ledger before reading and folding it. They release the lock
+//! on refusal or after appending one event. Readers take no lock. Nothing holds
 //! state between runs, nothing caches, and nothing touches anything but the ledger
 //! file (§5: "There is no state anywhere else, no daemon, and no network.").
 //!
@@ -238,7 +238,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         None => None,
     };
 
-    let mut events = read_ledger()?;
+    let (writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(incoming.ts.as_deref(), now)?;
 
@@ -303,7 +303,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
 
     let event =
         Event::new(event_ts, EventBody::promise(record).with_meta(meta)).with_source(source);
-    append(&event)?;
+    writer.append(&event)?;
     events.push(event);
 
     report(&events, now, &id);
@@ -396,7 +396,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     };
     let meta = meta_flag(args.meta.as_deref())?;
 
-    let mut events = read_ledger()?;
+    let (writer, mut events) = read_ledger(&args.id, "amend")?;
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
 
@@ -462,7 +462,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         EventBody::amend(&args.id, by, until, reason).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
+    writer.append(&event)?;
 
     if let Some(relative) = binding_limit {
         let _ = writeln!(
@@ -514,7 +514,7 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         .map(|note| non_blank(note, "--note"))
         .transpose()?;
 
-    let mut events = read_ledger()?;
+    let (writer, mut events) = read_ledger(&args.id, "resolve")?;
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
 
@@ -589,7 +589,7 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         *slot = note;
     }
     let event = Event::new(event_ts, body.with_meta(meta)).with_source(source);
-    append(&event)?;
+    writer.append(&event)?;
     events.push(event);
 
     report(&events, now, &args.id);
@@ -748,7 +748,7 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         None
     };
 
-    let mut events = read_ledger()?;
+    let (writer, mut events) = read_ledger(&args.id, "correct")?;
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
     {
@@ -784,7 +784,7 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         EventBody::correction(&args.id, outcome, by, reason, evidence).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
+    writer.append(&event)?;
     events.push(event);
     report(&events, now, &args.id);
     Ok(())
@@ -813,7 +813,7 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
     let state = if args.retracted { RETRACTED } else { VIOLATED };
     let meta = meta_flag(args.meta.as_deref())?;
 
-    let mut events = read_ledger()?;
+    let (writer, mut events) = read_ledger(&args.id, "assess")?;
     let now = now_to_the_second();
     let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
 
@@ -837,7 +837,7 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
         EventBody::assessment(&args.id, state, observer, note, supersedes).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
+    writer.append(&event)?;
     events.push(event);
 
     report(&events, now, &args.id);
@@ -1856,10 +1856,21 @@ fn short_hostname() -> Result<String, Fail> {
 
 // ---------------------------------------------------------------- shared
 
-/// Read the ledger for a verb about to append, or fail operationally. A missing file
-/// is an empty ledger: the append will create it.
-fn read_ledger() -> Result<Vec<Event>, Fail> {
-    ledger::read().map_err(|e| Fail::Op(e.to_string()))
+impl From<ledger::Error> for Fail {
+    fn from(error: ledger::Error) -> Self {
+        Fail::Op(error.to_string())
+    }
+}
+
+/// These verbs require a declaration. A missing file contains none and
+/// must stay absent on refusal.
+fn read_ledger(id: &str, verb: &str) -> Result<(ledger::Writer, Vec<Event>), Fail> {
+    match ledger::Writer::open(&ledger::path(), false) {
+        Err(ledger::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Err(unknown_id(id, verb))
+        }
+        result => Ok(result?),
+    }
 }
 
 /// Read the ledger for a verb that only reads, or fail operationally. A missing file
@@ -1867,11 +1878,6 @@ fn read_ledger() -> Result<Vec<Event>, Fail> {
 /// directory that holds no ledger would be a false "you owe nothing".
 pub(crate) fn read_existing_ledger() -> Result<Vec<Event>, Fail> {
     ledger::read_existing().map_err(|e| Fail::Op(e.to_string()))
-}
-
-/// Append one event, or fail operationally.
-fn append(event: &Event) -> Result<(), Fail> {
-    ledger::append(event).map_err(|e| Fail::Op(e.to_string()))
 }
 
 /// `now`, truncated to the second.

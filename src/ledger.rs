@@ -4,20 +4,12 @@
 //! the whole system. Copy the file and you have copied the state." So this module is
 //! deliberately small: find the file, read every line, append one line.
 //!
-//! Two behaviours are load-bearing:
+//! Writers hold the file lock from the read through the append. Readers never lock.
+//! A missing file is empty to a writer and an error to a reader. A malformed line
+//! stops both, except for a torn tail or the marked fragment a later writer left
+//! in place. Both warn with the physical line number.
 //!
-//! - **A missing file is an empty ledger to a writer, and an error to a reader.** A
-//!   verb that appends ([`read`], then [`append`]) folds a missing file as zero events,
-//!   because nobody has promised anything yet and the first `promise` will create it.
-//!   A verb that only reads ([`read_existing`]) refuses one instead, naming the
-//!   absolute path it looked at: the default path is relative to the working
-//!   directory, and "no promises" from the wrong directory is a false "you owe
-//!   nothing". An empty file that exists is still an empty ledger to both.
-//! - **A malformed line is loud.** §4 notes that truncating the log is lying to
-//!   yourself — silently skipping a line you could not parse is the same lie told one
-//!   line at a time, and it would make the fold quietly wrong. The error names the
-//!   file and the 1-based line number so you can go and look at it.
-//! - **An event of an unknown `type` is loud but survivable.** That is a different
+//! **An event of an unknown `type` is loud but survivable.** That is a different
 //!   thing from a line that is not an event: it is a well-formed event this build has
 //!   not heard of, almost certainly written by a newer pinki. Refusing the whole file
 //!   over it would mean any future event type breaks every older reader on a ledger it
@@ -27,9 +19,13 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
 
 use crate::event::{Event, EventBody};
 
@@ -150,17 +146,12 @@ fn resolve_path(from_env: Option<OsString>) -> PathBuf {
     }
 }
 
-/// Read the whole ledger from the configured path, for a verb about to append. A
-/// missing file is zero events.
-pub fn read() -> Result<Vec<Event>, Error> {
-    read_at(&path())
-}
-
+#[cfg(test)]
 /// Read the whole ledger from an explicit path. A missing file is zero events.
 pub fn read_at(path: &Path) -> Result<Vec<Event>, Error> {
     // No file means nobody has promised anything yet.
     Ok(read_if_present(path)?
-        .map(|(events, _)| events)
+        .map(|snapshot| snapshot.events)
         .unwrap_or_default())
 }
 
@@ -178,7 +169,7 @@ pub fn read_existing_at(path: &Path, origin: Origin) -> Result<Vec<Event>, Error
     read_existing_snapshot_at(path, origin).map(|(events, _)| events)
 }
 
-/// Read events and the exact bytes that supplied them, in one file read. The
+/// Read events and the original lines that supplied them, excluding damage. The
 /// contents let an A2A peer name this ledger snapshot without exposing its path.
 pub fn read_existing_snapshot() -> Result<(Vec<Event>, String), Error> {
     let from_env = std::env::var_os(ENV_VAR);
@@ -187,40 +178,80 @@ pub fn read_existing_snapshot() -> Result<(Vec<Event>, String), Error> {
 }
 
 fn read_existing_snapshot_at(path: &Path, origin: Origin) -> Result<(Vec<Event>, String), Error> {
-    read_if_present(path)?.ok_or_else(|| Error::Missing {
-        path: absolute(path),
-        origin,
-    })
+    read_if_present(path)?
+        .map(|s| (s.events, s.text))
+        .ok_or_else(|| Error::Missing {
+            path: absolute(path),
+            origin,
+        })
 }
 
 fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes)?;
+    // A reader can reach EOF partway through an append. Look once more at
+    // the same offset before diagnosing damage, without waiting for a lock.
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        input.read_to_end(&mut bytes)?;
+    }
     Ok(bytes)
 }
 
-/// Every event in the file at `path`, or `None` when there is no file.
-fn read_if_present(path: &Path) -> Result<Option<(Vec<Event>, String)>, Error> {
-    let text = match fs::File::open(path).and_then(read_bytes).and_then(|bytes| {
-        String::from_utf8(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
-    }) {
-        Ok(text) => text,
-        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })
-        }
-    };
+struct Snapshot {
+    events: Vec<Event>,
+    text: String,
+    // Bytes the next writer must put before its event.
+    separator: String,
+}
 
+fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
+    |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn read_if_present(path: &Path) -> Result<Option<Snapshot>, Error> {
+    match File::open(path) {
+        Ok(file) => snapshot(path, &file).map(Some),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error(path)(source)),
+    }
+}
+
+// Bind the marker to the exact fragment. A subsequent edit must fail just
+// like any other malformed interior line. Raw RS cannot occur in JSON.
+fn marker(fragment: &[u8]) -> String {
+    format!("\x1epinki-torn-sha256:{:x}", Sha256::digest(fragment))
+}
+
+fn marked(line: &[u8]) -> bool {
+    line.iter()
+        .rposition(|&b| b == 0x1e)
+        .is_some_and(|at| line[at..] == *marker(&line[..at]).as_bytes())
+}
+
+fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
+    let bytes = read_bytes(file).map_err(io_error(path))?;
     let mut events = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
+    let mut text = String::new();
+    let mut separator = String::new();
+    for (index, raw) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
+        let terminated = raw.ends_with(b"\n");
+        if !terminated {
+            separator.push('\n');
         }
-        match serde_json::from_str::<Event>(line) {
-            Ok(event) => {
+        // Decode one physical line at a time. Even a cut inside a UTF-8
+        // character must leave all the preceding events readable.
+        let line = std::str::from_utf8(raw).map_err(serde::de::Error::custom);
+        if let Ok(blank) = &line {
+            if blank.trim().is_empty() {
+                text.push_str(blank);
+                continue;
+            }
+        }
+        match line.and_then(|line| serde_json::from_str::<Event>(line).map(|event| (line, event))) {
+            Ok((line, event)) => {
                 // Warned per line, with its number, because "which line was that?" is
                 // the only question a reader has here — and because a ledger a newer
                 // pinki wrote should say so once per surprising line rather than once
@@ -233,7 +264,19 @@ fn read_if_present(path: &Path) -> Result<Option<(Vec<Event>, String)>, Error> {
                         index + 1
                     );
                 }
+                text.push_str(line);
                 events.push(event);
+            }
+            Err(_) if !terminated || marked(&raw[..raw.len() - 1]) => {
+                if !terminated {
+                    separator.insert_str(0, &marker(raw));
+                }
+                let _ = writeln!(
+                    io::stderr(),
+                    "pinki: warning: {} line {}: torn write, skipping damaged line",
+                    path.display(),
+                    index + 1
+                );
             }
             Err(source) => {
                 return Err(Error::Malformed {
@@ -244,50 +287,81 @@ fn read_if_present(path: &Path) -> Result<Option<(Vec<Event>, String)>, Error> {
             }
         }
     }
-    Ok(Some((events, text)))
+    Ok(Snapshot {
+        events,
+        text,
+        separator,
+    })
 }
 
-/// Append one event to the configured ledger, creating it (and its directory) if this
-/// is the first promise anyone has made here.
-pub fn append(event: &Event) -> Result<(), Error> {
-    append_at(&path(), event)
+/// The descriptor owns the lock. Closing it on refusal, success or process
+/// death releases the lock without leaving a stale lock file.
+pub struct Writer {
+    file: File,
+    path: PathBuf,
+    separator: String,
 }
 
-/// Append one event to an explicit path.
-pub fn append_at(path: &Path, event: &Event) -> Result<(), Error> {
-    let mut line = serde_json::to_string(event).map_err(|source| Error::Encode { source })?;
-    line.push('\n');
-
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| Error::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+fn lock(file: &File) -> io::Result<()> {
+    let start = Instant::now();
+    let mut result = file.try_lock();
+    while matches!(result, Err(TryLockError::WouldBlock)) {
+        if start.elapsed() >= Duration::from_secs(2) {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "timed out waiting for the ledger writer lock. Nothing was appended",
+            ));
         }
+        std::thread::sleep(Duration::from_millis(5));
+        result = file.try_lock();
+    }
+    result.map_err(Into::into)
+}
+
+impl Writer {
+    /// Only a declaration can create a missing ledger.
+    pub fn open(path: &Path, create: bool) -> Result<(Self, Vec<Event>), Error> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|p| create && !p.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(io_error(parent))?;
+        }
+        let file = OpenOptions::new()
+            .create(create)
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(io_error(path))?;
+        lock(&file).map_err(io_error(path))?;
+        let mut writer = Self {
+            file,
+            path: path.to_path_buf(),
+            separator: String::new(),
+        };
+        let mut events = Vec::new();
+        if writer.file.metadata().map_err(io_error(path))?.len() > 0 {
+            let snapshot = snapshot(path, &writer.file)?;
+            writer.separator = snapshot.separator;
+            events = snapshot.events;
+        }
+        Ok((writer, events))
     }
 
-    let io_error = |source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(path)
-        .map_err(io_error)?;
-
-    if file.metadata().map_err(io_error)?.len() > 0 {
-        let mut last = [0];
-        file.seek(SeekFrom::End(-1)).map_err(io_error)?;
-        file.read_exact(&mut last).map_err(io_error)?;
-        if last[0] != b'\n' {
-            // Keep the separator and the event in the same append.
-            line.insert(0, '\n');
-        }
+    /// Consume the lock with the one append based on this snapshot.
+    pub fn append(mut self, event: &Event) -> Result<(), Error> {
+        let mut line = self.separator;
+        line.push_str(&serde_json::to_string(event).map_err(|source| Error::Encode { source })?);
+        line.push('\n');
+        self.file
+            .write_all(line.as_bytes())
+            .map_err(io_error(&self.path))
     }
-    file.write_all(line.as_bytes()).map_err(io_error)
+}
+
+#[cfg(test)]
+fn append_at(path: &Path, event: &Event) -> Result<(), Error> {
+    Writer::open(path, true)?.0.append(event)
 }
 
 #[cfg(test)]
@@ -342,19 +416,18 @@ mod tests {
     #[test]
     fn second_look_sees_completed_line() {
         // A writer finishes between the first EOF and the next read.
-        struct Growing(std::vec::IntoIter<u8>, &'static [u8]);
-        impl Read for Growing {
+        struct Growing<'a>(&'a [u8], &'a [u8]);
+        impl Read for Growing<'_> {
             fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-                if let Some(byte) = self.0.next() {
-                    out[0] = byte;
-                    return Ok(1);
+                let n = self.0.read(out)?;
+                if n == 0 {
+                    self.0 = std::mem::take(&mut self.1);
                 }
-                self.0 = std::mem::take(&mut self.1).to_vec().into_iter();
-                Ok(0)
+                Ok(n)
             }
         }
         let full = serde_json::to_vec(&promise_event("cut")).unwrap();
-        let input = Growing(full[..full.len() - 1].to_vec().into_iter(), b"}\n");
+        let input = Growing(&full[..full.len() - 1], b"}\n");
         assert_eq!(read_bytes(input).unwrap(), [full, vec![b'\n']].concat());
     }
 
