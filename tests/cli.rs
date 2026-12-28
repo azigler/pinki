@@ -8212,6 +8212,8 @@ mod open_list {
     #[test]
     fn external_changes() {
         let (s, copy) = sample();
+        use std::io::{Seek, SeekFrom};
+        s.promise("last", "a", "b", FUTURE);
         let path = s.ledger();
         let old = fs::read_to_string(&path).unwrap();
         let first = old.lines().next().unwrap();
@@ -8219,13 +8221,12 @@ mod open_list {
         let changed = old.replace("live", "edit");
         assert_eq!(changed.len(), old.len());
         let time = path.metadata().unwrap().modified().unwrap();
-        fs::write(&path, &changed).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(time)
+        let mut file = fs::File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(old.find("live").unwrap() as u64))
             .unwrap();
+        file.write_all(b"edit").unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
         assert_eq!(path.metadata().unwrap().modified().unwrap(), time);
         let ls = &["ls", "--json"];
         assert!(compare(&s, &copy, ls).stdout.contains("edit"));
@@ -8255,7 +8256,9 @@ mod open_list {
         let ls = &["ls"];
         let good = fs::read(&copy).unwrap();
         let mut damaged = good.clone();
-        *damaged.last_mut().unwrap() ^= 1;
+        // A valid JSON event can still be damaged.
+        let start = good.windows(4).position(|w| w == b"live").unwrap();
+        damaged[start..start + 4].copy_from_slice(b"edit");
         let mut newer = good.clone();
         newer[0] += 1;
         for bytes in [vec![], good[..10].to_vec(), damaged, newer] {
@@ -8271,6 +8274,19 @@ mod open_list {
         s.promise("still works", "a", "b", FUTURE);
         assert!(compare(&s, &copy, ls).stdout.contains("still works"));
         assert_eq!(fs::read_dir(copy.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ledger_must_survive_a_copy_name_collision() {
+        let s = Scratch::new();
+        s.touch();
+        let target = s.ledger().with_added_extension("open");
+        fs::rename(s.ledger(), &target).unwrap();
+        std::os::unix::fs::symlink(&target, s.ledger()).unwrap();
+        s.run(DECLARE).expect(0);
+        assert_eq!(s.events()[0]["id"], "shared");
+        assert!(s.run(&["ls"]).expect(0).stdout.contains("shared"));
     }
 
     #[cfg(unix)]
