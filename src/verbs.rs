@@ -238,9 +238,26 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         None => None,
     };
 
+    // Validate before creating a ledger, but stamp a new event only after
+    // acquiring the lock.
+    let task = incoming
+        .task
+        .as_deref()
+        .map(|s| non_blank(s, "`task`"))
+        .transpose()?;
+    let on = incoming
+        .on
+        .as_deref()
+        .map(|s| non_blank(s, "`on`"))
+        .transpose()?;
+    let supplied_ts = incoming
+        .ts
+        .as_deref()
+        .map(|ts| event_timestamp(Some(ts), now_to_the_second()))
+        .transpose()?;
     let (writer, mut events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(incoming.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     let id = match supplied {
         // Being permissive about the *shape* is safe because uniqueness is not
@@ -266,24 +283,19 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         }
     };
 
-    let on = match incoming.on {
-        Some(antecedent) => {
-            let antecedent = non_blank(&antecedent, "`on`")?;
-            // §3's table and the fold both read an unknown antecedent as
-            // `conditional` — "an id this ledger has never heard of has certainly not
-            // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
-            // and half a conversation is a normal thing to hold.
-            if fold(&events, now).get(&antecedent).is_none() {
-                eprintln!(
-                    "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
+    if let Some(antecedent) = &on {
+        // §3's table and the fold both read an unknown antecedent as
+        // `conditional` — "an id this ledger has never heard of has certainly not
+        // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
+        // and half a conversation is a normal thing to hold.
+        if fold(&events, now).get(antecedent).is_none() {
+            eprintln!(
+                "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
                      promise as conditional on it anyway",
-                    ledger::path().display()
-                );
-            }
-            Some(antecedent)
+                ledger::path().display()
+            );
         }
-        None => None,
-    };
+    }
 
     let record = Promise {
         id: id.clone(),
@@ -293,10 +305,7 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         on,
         until,
         within,
-        task: match incoming.task {
-            Some(task) => Some(non_blank(&task, "`task`")?),
-            None => None,
-        },
+        task,
         // Attached below, the one way every event type gets it.
         meta: None,
     };

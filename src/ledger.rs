@@ -10,19 +10,18 @@
 //! in place. Both warn with the physical line number.
 //!
 //! **An event of an unknown `type` is loud but survivable.** That is a different
-//!   thing from a line that is not an event: it is a well-formed event this build has
-//!   not heard of, almost certainly written by a newer pinki. Refusing the whole file
-//!   over it would mean any future event type breaks every older reader on a ledger it
-//!   is otherwise perfectly able to read — so the line is kept as
-//!   [`crate::event::EventBody::Unknown`], warned about on stderr with its line number,
-//!   and ignored by the fold. Loud, not fatal, and never silent.
+//! thing from a line that is not an event: it is a well-formed event this build has
+//! not heard of, almost certainly written by a newer pinki. Refusing the whole file
+//! over it would mean any future event type breaks every older reader on a ledger it
+//! is otherwise perfectly able to read — so the line is kept as
+//! [`crate::event::EventBody::Unknown`], warned about on stderr with its line number,
+//! and ignored by the fold. Loud, not fatal, and never silent.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -197,6 +196,7 @@ fn read_bytes(mut input: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Default)]
 struct Snapshot {
     events: Vec<Event>,
     text: String,
@@ -228,7 +228,7 @@ fn marker(fragment: &[u8]) -> String {
 fn marked(line: &[u8]) -> bool {
     line.iter()
         .rposition(|&b| b == 0x1e)
-        .is_some_and(|at| line[at..] == *marker(&line[..at]).as_bytes())
+        .is_some_and(|at| &line[at..] == marker(&line[..at]).as_bytes())
 }
 
 fn snapshot(path: &Path, file: &File) -> Result<Snapshot, Error> {
@@ -334,18 +334,17 @@ impl Writer {
             .open(path)
             .map_err(io_error(path))?;
         lock(&file).map_err(io_error(path))?;
-        let mut writer = Self {
+        let snapshot = if file.metadata().map_err(io_error(path))?.len() == 0 {
+            Snapshot::default()
+        } else {
+            snapshot(path, &file)?
+        };
+        let writer = Self {
             file,
             path: path.to_path_buf(),
-            separator: String::new(),
+            separator: snapshot.separator,
         };
-        let mut events = Vec::new();
-        if writer.file.metadata().map_err(io_error(path))?.len() > 0 {
-            let snapshot = snapshot(path, &writer.file)?;
-            writer.separator = snapshot.separator;
-            events = snapshot.events;
-        }
-        Ok((writer, events))
+        Ok((writer, snapshot.events))
     }
 
     /// Consume the lock with the one append based on this snapshot.

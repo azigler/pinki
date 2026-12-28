@@ -7903,3 +7903,77 @@ fn whole_event_without_lf() {
     );
     scratch.run(&["show", "a"]).expect(0);
 }
+
+#[test]
+fn invalid_declaration_creates_nothing() {
+    let scratch = Scratch::new();
+    for extra in [["--ts", FUTURE], ["--task", " "], ["--on", " "]] {
+        let mut args = DECLARE[..DECLARE.len() - 2].to_vec();
+        args.extend(extra);
+        scratch.run(&args).expect(2);
+        assert!(!scratch.ledger().exists(), "{extra:?}");
+    }
+}
+
+#[test]
+fn every_verb_skips_damage() {
+    let normal = Scratch::new();
+    let damaged = Scratch::new();
+    normal.touch();
+    damaged.touch();
+    let path = damaged.ledger();
+    let mut line = 1;
+    for args in [
+        DECLARE,
+        &["amend", "shared", "--until", FUTURE, "--ts", PAST],
+        &["resolve", "shared", "--released", "--ts", PAST],
+        &[
+            "correct",
+            "shared",
+            "--as",
+            "cancelled",
+            "--by",
+            "creditor",
+            "--reason",
+            "mistake",
+            "--ts",
+            PAST,
+        ],
+        &[
+            "assess",
+            "shared",
+            "--violated",
+            "--observer",
+            "peer",
+            "--ts",
+            PAST,
+        ],
+    ] {
+        // Valid JSON without an event is still unreadable.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{}")
+            .unwrap();
+        let write = damaged.run(args);
+        expect_torn(&write, &path, line);
+        assert_eq!(write.stdout, normal.run(args).expect(0).stdout);
+        line += 2;
+    }
+    for args in [
+        &["show", "shared", "--json"][..],
+        &["export", "--now", FIXED_NOW],
+        &["ls", "--all", "--json"],
+        &["a2a", "task", "--ext", "v0", "--now", FIXED_NOW, "shared"],
+        &[
+            "a2a", "task", "--node", "example", "--seat", "reader", "--now", FIXED_NOW, "shared",
+        ],
+    ] {
+        let read = damaged.run(args);
+        assert_eq!(read.expect(0).stdout, normal.run(args).expect(0).stdout);
+        for n in (1..line).step_by(2) {
+            expect_torn(&read, &path, n);
+        }
+    }
+}
