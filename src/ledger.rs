@@ -928,11 +928,12 @@ mod tests {
             let ids = ["a", "b", "c", "d", "e"];
             for (i, id) in ids.iter().enumerate() {
                 let mut event = promise_event(id);
-                if let EventBody::Promise(p) = &mut event.body {
-                    if i != 0 {
-                        p.on = Some(ids[if i <= 2 { i - 1 } else { pick(ids.len()) }].into());
-                        p.within = Some(format!("PT{}S", 1 + pick(30)));
-                    }
+                // The first declaration is independent. Start with a chain,
+                // then allow branches, forward references and cycles.
+                if let (Some(prev), EventBody::Promise(p)) = (i.checked_sub(1), &mut event.body) {
+                    let parent = if i <= 2 { prev } else { pick(ids.len()) };
+                    p.on = Some(ids[parent].into());
+                    p.within = Some(format!("PT{}S", 1 + pick(30)));
                 }
                 events.push(event);
             }
