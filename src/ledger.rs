@@ -1004,4 +1004,21 @@ mod tests {
             }
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn alias_shares_open_copy() {
+        let scratch = Scratch::new("alias");
+        let path = scratch.join("log");
+        let alias = scratch.join("alias");
+        append_at(&path, &promise_event("first")).unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        append_at(&alias, &promise_event("second")).unwrap();
+        for name in [&path, &alias] {
+            let (events, count) = read_open_at(name, Origin::Env, &mut Vec::new()).unwrap();
+            assert_eq!(count, Some(2), "cache miss at {}", name.display());
+            assert_eq!(events[1].subject(), "second");
+        }
+        assert!(!alias.with_added_extension("open").try_exists().unwrap());
+    }
 }

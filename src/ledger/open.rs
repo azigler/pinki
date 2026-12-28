@@ -36,12 +36,16 @@ fn digest(before: &[u8], append: &[u8], payload: &[u8]) -> blake3::Hash {
         .finalize()
 }
 
+fn copy_path(path: &Path) -> io::Result<PathBuf> {
+    Ok(path.canonicalize()?.with_added_extension("open"))
+}
+
 pub(super) fn load(
     path: &Path,
     bytes: &[u8],
     warnings: &mut dyn Write,
 ) -> Option<(Vec<Event>, usize)> {
-    let copy = path.with_added_extension("open");
+    let copy = copy_path(path).ok()?;
     let meta = fs::symlink_metadata(&copy).ok()?;
     // Don't open a pipe or allocate for an implausibly large damaged file.
     if !meta.is_file() || meta.len() > (bytes.len() as u64).saturating_mul(2).saturating_add(128) {
@@ -110,11 +114,7 @@ impl Source {
             }
         }
         let hash = digest(&self.bytes, append, &payload);
-        let copy = path.with_added_extension("open");
-        // The ledger could itself be a symlink to the prospective copy.
-        if path.is_symlink() {
-            return Ok(());
-        }
+        let copy = copy_path(path)?;
         // The ledger lock serializes refreshes, even after a writer dies.
         let tmp = copy.with_added_extension("tmp");
         if existing_copy(&tmp)? {
