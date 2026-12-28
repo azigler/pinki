@@ -425,6 +425,23 @@ and the full tree with `ls --tree --all`.
 
 Append-only JSONL. Five event types. State is a fold over the log.
 
+### Interrupted writes
+
+Read by physical line, decoding each separately so a split UTF-8 character
+cannot hide earlier events. At an unterminated line, read once more from the
+same offset in case a writer has finished. Count a readable event even without
+a final LF. Skip blank lines as usual. If the unterminated line is unreadable,
+warn on stderr with the file and line number and keep reading the intact events.
+
+The next writer appends a record separator (byte `0x1e`), `pinki-torn-sha256:`,
+the 64 lowercase hex digits of SHA-256 over the fragment and an LF before its
+event. This keeps every byte in place. The separator cannot occur unescaped in
+JSON. If that append also tears before the LF, the next marker covers the entire
+remaining fragment, including any partial marker. Only a matching suffix lets
+a reader skip a malformed terminated line. It still warns. An edit that breaks
+the checksum or any other malformed terminated line fails with exit 1.
+A2A snapshots omit damaged lines so the same events produce the same output.
+
 ### Building readers
 
 If a reader keeps a cursor, advance it only after rendering the full range it
@@ -435,7 +452,7 @@ writes the log (for example, to compact or trim it) is a second **writer**, not 
 reader. It needs merge discipline with every other writer. Append-only readers
 leave the log intact.
 
-Every new CLI line has a `source` beside its `ts`: `cli` means pinki stamped the
+Every new CLI event has a `source` beside its `ts`: `cli` means pinki stamped the
 current second at append; `supplied` means the caller passed `--ts ISO` (or `ts` in
 a stdin promise record). All five write verbs accept `--ts`. A supplied timestamp
 may be in the past. The CLI refuses one more than 300 seconds beyond its current
@@ -481,8 +498,8 @@ Four properties make this small enough to belong here:
   ledger with amends in it needs this version or later. That refusal is the reason this
   version is the first *forward-tolerant* one: an event whose `type` it does not know
   is read, warned about on stderr with its line number, and ignored by the fold, so the
-  next event type this format grows will not cost anyone the rest of their file. A line
-  that is not an event at all is still fatal.
+  next event type this format grows will not cost anyone the rest of their file. Malformed lines
+  outside the interrupted write rule above remain fatal.
 - **Only the debtor may amend.** A promise is the debtor's own declaration, so moving
   its horizon is a new act by the same party. A *creditor* or third party who thinks a
   deadline should move is making an assessment, which is a different speech act and
@@ -625,11 +642,8 @@ which is what it showed before.
 `resolve` line. As with an amend's "latest", timestamps do not affect this choice.
 
 **Unknown event types.** A reader that meets a `type` it does not know keeps the line,
-says so on stderr with its line number, and folds without it. That is not the same
-tolerance as skipping a line it could not parse at all — that one stays fatal, because
-§4's own point is that quietly dropping a line you cannot read is truncation told one
-line at a time. The distinction is "an event I have not heard of" versus "not an
-event."
+says so on stderr with its line number, and folds without it. This rule applies
+only to readable events. The interrupted write rule above governs damage.
 
 **`meta` on any of the five.** §1's open door is not only the record's. Amending,
 resolving, correcting and assessing carry their own provenance in an adopting system — which
@@ -657,7 +671,8 @@ property you can check rather than a promise you have to take: mutate every `met
 a ledger and every computed state is identical.
 
 Because state is a fold, the log is the whole system. Copy the file and you have
-copied the state. Concatenate two ledgers and you have a joined view. Truncate it
+copied the state. Concatenate ledgers at line boundaries for a joined view.
+Before joining, terminate a whole last event or mark a torn tail as above. Truncate it
 and you have lied to yourself, which is a property, not a feature.
 
 That claim is also why `meta` exists. "The log is the whole system" is only true for
@@ -785,6 +800,13 @@ The ledger is a file. `PINKI_LEDGER`, default `./.pinki/ledger.jsonl`. The first
 the file is missing; an existing empty file reads as empty. `a2a card` needs no
 ledger. Writing verbs append JSON events; read verbs print text or JSON. There is
 no state anywhere else, no daemon, and no network.
+
+All five writing verbs take an exclusive advisory lock on the ledger file
+before reading it. The lock covers the fold, checks and append. A competing
+writer retries for up to two seconds, then exits 1 without appending. Closing
+the descriptor releases the lock, including on process death. Readers never
+lock. This requires cooperating writers on a filesystem that supports file
+locks. An older binary or an editor can still write without taking the lock.
 
 ---
 

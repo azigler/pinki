@@ -27,7 +27,7 @@ host name), `qid` (`HOST:SEAT:ID`), and `provenance` with `as_of` and
 `ledger_ref` and `record_ref`. `qid` is a `host:seat` address with the promise
 id appended. The bare `id` stays in the record. `ledger_ref` is
 `HOST:sha256:<digest>`; the digest covers the same ledger bytes as v0, the
-whole ledger. All records in one response have the same ledger reference and
+whole readable ledger. All records in one response have the same ledger reference and
 read instant. `record_ref` is the per-promise reference; see
 [Comparing a held copy](#comparing-a-held-copy-ledger_ref-and-record_ref).
 
@@ -60,8 +60,11 @@ An unknown id fails the whole command with no metadata on stdout.
 ### Comparing a held copy: `ledger_ref` and `record_ref`
 
 Two references ride in `provenance`, and they answer different questions.
+Both versions omit torn lines and their markers from the snapshot
+([DESIGN.md §4](DESIGN.md#interrupted-writes)). All other bytes, including
+blank lines and line terminators, count toward `ledger_ref`.
 
-- `ledger_ref` names the **whole ledger**. A write to any promise by any seat
+- `ledger_ref` names the **whole readable ledger**. A write to any promise by any seat
   changes it, so it differs on every held copy within minutes on a busy ledger.
   A difference means "re-read, something in the ledger changed". It does not
   mean this promise changed.
@@ -78,7 +81,7 @@ authoritative node: **re-read if `ledger_ref` differs; this promise changed only
 if `record_ref` differs.** Equal `record_ref` means the held record is current in
 every field except the time-dependent ones (`state` can still turn `overdue`;
 judge that with `as_of`, as before). Equal `ledger_ref` means nothing in the
-ledger changed, and implies equal `record_ref`. Compare references only when
+readable snapshot changed, and implies equal `record_ref`. Compare references only when
 both carry the same node prefix.
 
 For example, compare two reads of `a` and `b` with the same `as_of`.

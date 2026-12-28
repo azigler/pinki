@@ -73,6 +73,12 @@ tools can depend on them, not merely read them.
 
 ### Fixed
 
+- A torn final event no longer blocks the ledger. pinki warns with the file
+  and line number, preserves the fragment and marks it on the next append.
+  Other malformed lines still fail. Older builds cannot read marked fragments.
+- All five writers lock the ledger before checking it. Concurrent declarations
+  and resolutions now get the same refusals as sequential ones. Writers time
+  out after two seconds with exit 1. Readers take no lock.
 - An append to a ledger whose last line has no newline keeps both events readable.
   Before, the two events ran together and no verb could read the ledger again.
 - A saved `amend` exits 0 also when its warnings cannot be written to stderr.

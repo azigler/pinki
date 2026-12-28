@@ -198,8 +198,7 @@ impl Scratch {
         run.id()
     }
 
-    /// Every ledger line, parsed. Panics on a line that is not JSON — the ledger this
-    /// binary wrote is always JSONL, and a test should say so loudly if it is not.
+    /// Parse an intact ledger. Tests with torn fragments check the raw bytes.
     fn events(&self) -> Vec<serde_json::Map<String, serde_json::Value>> {
         self.lines()
             .iter()

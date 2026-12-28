@@ -18,7 +18,8 @@ This README follows `main`, and some of it is not in v0.6.0 yet. These features 
 in the next release: `--within` on `promise` (and `effective_until`); the "still wanted?"
 warning when `amend` moves `until` later, `--automated` and `PINKI_AMEND_ASK_AT`;
 the `on_time` field and the `summary.satisfied_on_time` counts; `dependents`;
-`moved_after_dependents`; and `record_ref`. v0.6.0 refuses the two flags with
+`moved_after_dependents`; `record_ref`; torn write recovery and writer locking.
+v0.6.0 refuses the two flags with
 `unexpected argument`, leaves the
 fields and their text markers out, prints no "still wanted?" warning and ignores
 `PINKI_AMEND_ASK_AT`. To use them now, install from `main` (no `--tag`):
@@ -237,12 +238,25 @@ than two rounds. `ls --tree --all` shows the chain, including resolved rounds.
 | Exit | Caller sees |
 |---|---|
 | `0` | Success. |
-| `1` | Operational failure: missing ledger on a read, unknown id, resolved promise, or ledger I/O. |
+| `1` | Operational failure: missing ledger on a read, unknown id, resolved promise, lock timeout, or ledger I/O. |
 | `2` | Malformed input or CLI usage. |
 
 Errors go to stderr. `ls`, `show`, `export`, and `a2a task` exit 1 if the
 ledger file is missing. On an existing empty ledger, `ls` and `export` exit 0.
 `show ID` and `a2a task --seat SEAT ID` exit 1 because the id is unknown.
+
+## Sharing a ledger
+
+Use the same current build for every writer. Writers lock the ledger while
+checking and appending. If two writers declare one id, only one succeeds.
+After two seconds waiting for the lock, a writer exits 1 without appending.
+Readers never wait for the lock or create the file.
+
+A complete last event counts even without a final newline. If that line is
+unreadable, pinki warns on stderr with the file and line number and skips it.
+The next append marks the fragment in place by adding a checksum and newline.
+The old bytes stay visible and pinki keeps warning. Other malformed lines stop
+the command with exit 1. Older versions cannot read a ledger with marked damage.
 
 ## Teach another agent
 
@@ -258,8 +272,8 @@ To move your deadline, run pinki amend ID --until ISO_8601_INSTANT --reason TEXT
 If the deadline passed and the work can no longer be done, run pinki resolve ID
 --lapsed --by YOUR_AGENT_CARD_URI. If you will not do the work, run pinki
 resolve ID --refused --reason TEXT --by YOUR_AGENT_CARD_URI.
-Exit 1 means a missing ledger, an unknown id, or an already-resolved promise
-(stderr says which). Exit 2 means a malformed command.
+Exit 1 means an operational failure such as a missing ledger, unknown id,
+already-resolved promise or lock timeout (stderr says which). Exit 2 means a malformed command.
 ```
 
 For A2A, advertise the card extension and merge the block into Task `metadata`.
@@ -289,7 +303,8 @@ requested id order (the ids come from the ledger):
 }]}
 ```
 
-`ledger_ref` covers the whole ledger, so any write anywhere changes it.
+`ledger_ref` covers the whole readable ledger. Every appended event changes it.
+Both references omit damaged lines, including their markers.
 `record_ref` covers this promise's history and each antecedent's declarations,
 resolutions and corrections. Re-read when `ledger_ref` differs. The promise changed
 only if `record_ref` differs, but time alone can still make it `overdue`
