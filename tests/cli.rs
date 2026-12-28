@@ -8146,3 +8146,181 @@ fn every_verb_skips_damage() {
         }
     }
 }
+
+mod open_list {
+    use super::*;
+
+    fn sample() -> (Scratch, PathBuf) {
+        let s = Scratch::new();
+        let copy = s.ledger().with_added_extension("open");
+        s.run(DECLARE).expect(0);
+        s.run(&["resolve", "shared", "--released"]).expect(0);
+        s.promise("live", "a", "b", FUTURE);
+        let bytes = fs::read(&copy).expect("writer built the open copy");
+        assert!(!bytes.windows(6).any(|w| w == b"shared"));
+        (s, copy)
+    }
+
+    fn compare(s: &Scratch, copy: &Path, args: &[&str]) -> Run {
+        let cached = s.run(args);
+        let hidden = s.dir.join("hidden");
+        fs::rename(copy, &hidden).unwrap();
+        let full = s.run(args);
+        assert!(!copy.exists(), "reader created the copy");
+        fs::rename(hidden, copy).unwrap();
+        assert_eq!(cached.code, full.code, "{args:?}");
+        assert_eq!(cached.stdout, full.stdout, "{args:?}");
+        assert_eq!(cached.stderr, full.stderr, "{args:?}");
+        cached
+    }
+
+    #[test]
+    fn scopes_and_warnings() {
+        let (s, copy) = sample();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(s.ledger())
+            .unwrap()
+            .write_all(b"\n{\"ts\":\"?\",\"type\":\"future\"}\n{")
+            .unwrap();
+        s.promise("last", "a", "c", PAST);
+        for args in [
+            &["ls"][..],
+            &["ls", "--open", "--json"],
+            &["ls", "--all"],
+            &["ls", "--overdue"],
+            &["ls", "--by", "nobody"],
+            &["ls", "--tree", "--to", "c"],
+            &["ls", "--tree", "--json"],
+            &["ls", "--state", "released"],
+            &["ls", "--state", "detached"],
+            &["ls", "--state", "conditional", "--tree"],
+        ] {
+            let r = compare(&s, &copy, args);
+            expect_torn(&r, &s.ledger(), 6);
+            assert!(r.stderr.contains("line 5: unknown event"));
+        }
+        fs::OpenOptions::new()
+            .append(true)
+            .open(s.ledger())
+            .unwrap()
+            .write_all(b"{")
+            .unwrap();
+        expect_torn(&compare(&s, &copy, &["ls"]), &s.ledger(), 8);
+    }
+
+    #[test]
+    fn external_changes() {
+        let (s, copy) = sample();
+        let path = s.ledger();
+        let old = fs::read_to_string(&path).unwrap();
+        let first = old.lines().next().unwrap();
+        let fresh = first.replace("shared", "joined");
+        let changed = old.replace("live", "edit");
+        assert_eq!(changed.len(), old.len());
+        let time = path.metadata().unwrap().modified().unwrap();
+        fs::write(&path, &changed).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), time);
+        let ls = &["ls", "--json"];
+        assert!(compare(&s, &copy, ls).stdout.contains("edit"));
+        fs::write(&path, &old).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(fresh.as_bytes())
+            .unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("joined"));
+        fs::write(&path, format!("{fresh}\n{old}")).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("joined"));
+        fs::write(&path, first).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("shared"));
+        let replacement = s.dir.join("replacement");
+        fs::write(&replacement, changed).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("edit"));
+        fs::write(path, format!("{first}\n!\n{old}")).unwrap();
+        compare(&s, &copy, ls).expect(1);
+    }
+
+    #[test]
+    fn disposable() {
+        let (s, copy) = sample();
+        let ls = &["ls"];
+        let good = fs::read(&copy).unwrap();
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        let mut newer = good.clone();
+        newer[0] += 1;
+        for bytes in [vec![], good[..10].to_vec(), damaged, newer] {
+            fs::write(&copy, &bytes).unwrap();
+            assert!(compare(&s, &copy, ls).stdout.contains("live"));
+            assert_eq!(fs::read(&copy).unwrap(), bytes);
+        }
+        fs::remove_file(&copy).unwrap();
+        s.promise("rebuilt", "a", "b", FUTURE);
+        assert!(compare(&s, &copy, ls).stdout.contains("rebuilt"));
+        fs::remove_file(&copy).unwrap();
+        fs::create_dir(&copy).unwrap();
+        s.promise("still works", "a", "b", FUTURE);
+        assert!(compare(&s, &copy, ls).stdout.contains("still works"));
+        assert_eq!(fs::read_dir(copy.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_and_rename() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (s, copy) = sample();
+        let held = fs::File::open(&copy).unwrap();
+        s.promise("next", "a", "b", FUTURE);
+        assert_ne!(
+            held.metadata().unwrap().ino(),
+            copy.metadata().unwrap().ino()
+        );
+        assert_eq!(copy.metadata().unwrap().mode() & 0o077, 0);
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0)).unwrap();
+        assert!(compare(&s, &copy, &["ls"]).stdout.contains("next"));
+        let parent = copy.parent().unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let write = s.run(&[
+            "resolve",
+            &s.events()[2]["id"].as_str().unwrap(),
+            "--released",
+        ]);
+        let read = s.run(&["ls"]);
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+        write.expect(0);
+        assert!(!read.expect(0).stdout.contains("live"));
+    }
+
+    #[test]
+    fn full_history() {
+        let (s, copy) = sample();
+        compare(&s, &copy, &["show", "shared"]).expect(0);
+        compare(&s, &copy, &["show", "absent"]).expect(1);
+        assert!(s.run(DECLARE).expect(1).stderr.contains("already declared"));
+        for args in [
+            &["amend", "shared", "--until", PAST][..],
+            &["resolve", "shared", "--released"],
+        ] {
+            assert!(s.run(args).expect(1).stderr.contains("already resolved"));
+        }
+        fs::rename(s.ledger(), s.dir.join("saved")).unwrap();
+        for args in [&["show", "shared"][..], &["show", "absent"], &["ls"]] {
+            assert!(s.run(args).expect(1).stderr.contains("does not exist"));
+        }
+        fs::create_dir(s.ledger()).unwrap();
+        assert!(s
+            .run(&["show", "absent"])
+            .expect(1)
+            .stderr
+            .contains("ledger "));
+    }
+}
