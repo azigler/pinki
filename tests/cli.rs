@@ -7627,3 +7627,259 @@ fn show_json_and_export_still_carry_effective_until() {
     let exported = scratch.run(&["export"]).json();
     assert_eq!(export_row(&exported, "Y")["effective_until"], X_PLUS_24H);
 }
+
+// ------------------------------------------------------------ interrupted writes
+
+const DECLARE: &[&str] = &[
+    "promise", "café", "--id", "shared", "--by", "debtor", "--to", "creditor", "--until", FUTURE,
+    "--ts", PAST,
+];
+
+fn expect_torn(run: &Run, path: &Path, line: usize) {
+    run.expect(0);
+    assert!(
+        run.stderr.contains(&path.display().to_string()),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(&format!("line {line}")),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("torn"), "{}", run.stderr);
+}
+
+#[test]
+fn every_byte_cut() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    scratch.run(DECLARE).expect(0);
+    let event = fs::read(&path).unwrap();
+    assert!(!event.is_ascii());
+    fs::write(&path, FIXED_LEDGER).unwrap();
+    let list = ["ls", "--all", "--json"];
+    let normal = scratch.run(&list);
+    normal.expect(0);
+    let receipt = scratch.run(DECLARE);
+    receipt.expect(0);
+    let complete = scratch.run(&list);
+    complete.expect(0);
+    // Zero bytes means no line. Only the final LF missing means a whole event.
+    for cut in 0..event.len() {
+        let before = [FIXED_LEDGER.as_bytes(), &event[..cut]].concat();
+        fs::write(&path, &before).unwrap();
+        let read = scratch.run(&list);
+        read.expect(0);
+        if cut == event.len() - 1 {
+            assert_eq!(read.stdout, complete.stdout);
+            assert!(read.stderr.is_empty());
+            scratch.run(DECLARE).expect(1);
+            continue;
+        }
+        assert_eq!(read.stdout, normal.stdout);
+        let write = scratch.run(DECLARE);
+        let after = fs::read(&path).unwrap();
+        assert!(
+            after.starts_with(&before) && after.ends_with(&event),
+            "cut {cut}"
+        );
+        let reread = scratch.run(&list);
+        for run in [&read, &write, &reread] {
+            run.expect(0);
+            if cut > 0 {
+                expect_torn(run, &path, 4);
+            } else {
+                assert!(run.stderr.is_empty());
+            }
+        }
+        assert_eq!(write.stdout, receipt.stdout);
+        assert_eq!(reread.stdout, complete.stdout);
+    }
+}
+
+#[test]
+fn damage_stays_visible() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let args = [
+        "a2a", "task", "--node", "example", "--seat", "reader", "a", "--now", FIXED_NOW,
+    ];
+    fs::write(&path, FIXED_LEDGER).unwrap();
+    let clean = scratch.run(&args);
+    clean.expect(0);
+    let torn = [FIXED_LEDGER.as_bytes(), b"{\"text\":\"\xc3"].concat();
+    fs::write(&path, &torn).unwrap();
+    let read = scratch.run(&args);
+    expect_torn(&read, &path, 4);
+    assert_eq!(read.stdout, clean.stdout);
+    expect_torn(&scratch.run(DECLARE), &path, 4);
+    let mut bytes = fs::read(&path).unwrap();
+    assert!(bytes.starts_with(&torn));
+    let refs = v1_refs(&scratch, "example", &["shared"]);
+    let last = bytes.split_inclusive(|&b| b == b'\n').next_back().unwrap();
+    assert_eq!(
+        refs[0].1,
+        format!("example:sha256:{:x}", Sha256::digest(last))
+    );
+    // Editing a previously marked fragment invalidates its marker.
+    bytes[FIXED_LEDGER.len()] = b'!';
+    fs::write(&path, bytes).unwrap();
+    let edited = scratch.run(&["ls"]);
+    edited.expect(1);
+    assert!(edited.stderr.contains("line 4"));
+}
+
+#[test]
+fn terminated_damage_is_fatal() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    for bad in [b"{oops\n".as_slice(), b"\xff\n", b"{}\n"] {
+        for suffix in ["", FIXED_LEDGER] {
+            let bytes = [FIXED_LEDGER.as_bytes(), bad, suffix.as_bytes()].concat();
+            fs::write(&path, &bytes).unwrap();
+            for args in [&["ls"][..], DECLARE] {
+                let run = scratch.run(args);
+                run.expect(1);
+                assert!(run.stderr.contains("line 4"), "{}", run.stderr);
+                assert!(!run.stderr.contains("torn"));
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn one_writer_per_id() {
+    // Give even a fast process real history to fold after its read. Each round
+    // starts with a new file and no declaration of the contested id.
+    let seed: String = (0..128)
+        .map(|i| {
+            format!(
+                "{}\n",
+                FIXED_LEDGER
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .replace("\"a\"", &format!("\"seed{i}\""))
+            )
+        })
+        .collect();
+    let mut failures = Vec::new();
+    for round in 0..20 {
+        let scratch = Scratch::new();
+        scratch.touch();
+        fs::write(scratch.ledger(), &seed).unwrap();
+        let runs = race(&scratch, DECLARE);
+        let wins = runs.iter().filter(|r| r.code == 0).count();
+        let events = scratch.events();
+        let count = events.iter().filter(|e| e["id"] == "shared").count();
+        if (wins, count, events.len()) != (1, 1, 129) {
+            failures.push((round, wins, count));
+        }
+        let refusal = scratch.run(DECLARE);
+        refusal.expect(1);
+        assert!(refusal.stderr.contains("already declared"));
+        for loser in runs.iter().filter(|r| r.code != 0) {
+            loser.expect(1);
+            assert_eq!(loser.stderr, refusal.stderr);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}/20 failed (round, wins, events): {failures:?}",
+        failures.len()
+    );
+}
+
+fn race(scratch: &Scratch, args: &[&str]) -> Vec<Run> {
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    scratch.run(args)
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn resolve_and_assess_once() {
+    let scratch = Scratch::new();
+    scratch.run(DECLARE).expect(0);
+    for args in [
+        &["resolve", "shared", "--released"][..],
+        &[
+            "assess",
+            "shared",
+            "--violated",
+            "--observer",
+            "peer",
+            "--ts",
+            PAST,
+        ],
+    ] {
+        let runs = race(&scratch, args);
+        let refusal = scratch.run(args);
+        refusal.expect(1);
+        assert_eq!(runs.iter().filter(|r| r.code == 0).count(), 1);
+        for loser in runs.iter().filter(|r| r.code != 0) {
+            loser.expect(1);
+            assert_eq!(loser.stderr, refusal.stderr);
+        }
+    }
+    assert_eq!(scratch.events().len(), 3);
+}
+
+#[test]
+fn writer_timeout_and_death() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.try_lock().unwrap();
+    // The child inherits the locked descriptor and waits for input.
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(file)
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let run = scratch.run(DECLARE);
+    let elapsed = start.elapsed();
+    let before = fs::read(&path).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    run.expect(1);
+    assert!(
+        run.stderr.contains("timed out") && run.stderr.contains("lock"),
+        "{}",
+        run.stderr
+    );
+    assert!(elapsed.as_secs() < 10);
+    assert!(before.is_empty());
+    scratch.run(DECLARE).expect(0);
+}
+
+#[test]
+fn reader_skips_writer_lock() {
+    let scratch = Scratch::new();
+    let run = scratch.run(&["ls"]);
+    run.expect(1);
+    assert!(!scratch.ledger().exists());
+    scratch.run(DECLARE).expect(0);
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .open(scratch.ledger())
+        .unwrap();
+    file.try_lock().unwrap();
+    let start = std::time::Instant::now();
+    scratch.run(&["show", "shared"]).expect(0);
+    assert!(start.elapsed().as_secs() < 1);
+}
