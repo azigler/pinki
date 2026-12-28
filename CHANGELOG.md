@@ -68,8 +68,10 @@ tools can depend on them, not merely read them.
 
 ### Changed
 
+- Writers refuse a device or a pipe as the ledger on Unix.
+
 - `pinki ls` can list open promises faster. Writers keep a disposable
-  `<ledger>.open` beside the ledger. Delete it at any time. Reads check the
+  `<ledger>.open` beside the ledger. Reads check the
   entire ledger and fall back to it if the copy is missing or stale.
 
 - **Breaking change for scripts.** `a2a task --ext v0` now exits 2 if passed

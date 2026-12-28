@@ -428,9 +428,15 @@ Append-only JSONL. Five event types. State is a fold over the log.
 ### The open list
 
 After an append, the writer can save a disposable copy at `<ledger>.open`.
+Readers and writers follow ledger symlinks to use the same copy. The writer
+uses `<ledger>.open.tmp` for the new copy. At either name it replaces only
+a regular file with pinki's open list signature and a version byte.
+
 It copies the original events for open promises and their chains of antecedents,
 plus the declaration count and warning locations. The writer renames a new file
-into place under the ledger lock. Failure to save the copy leaves the append valid.
+into place under the ledger lock. Folding the events and refreshing the copy
+keep the lock about 55 ms longer on a ledger of 18,000 rows. Failure to save
+the copy leaves the append valid.
 
 For an open list, `ls` checks a version and a BLAKE3 digest covering every byte
 of the ledger and the copy's contents, then folds the copied events at the
