@@ -6117,7 +6117,7 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/ledger.rs 451,464 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
-// column is larger than this list (52 against 19). The difference is not a set of
+// column is larger than this list (53 against 19). The difference is not a set of
 // hidden gaps — no source line accounts for it. pinki is built twice under coverage,
 // once as the binary the tests here drive and once as the unit-test harness, and a
 // function present in both but exercised in only one is billed as missed lines against

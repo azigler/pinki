@@ -8,22 +8,11 @@ Use it when agents need to carry obligations across tasks, sessions, or organiza
 ## Install
 
 ```text
-cargo install --git https://github.com/azigler/pinki --tag v0.6.0 --locked
+cargo install --git https://github.com/azigler/pinki --tag v0.7.0 --locked
 ```
 
-Or take the prebuilt Linux x86_64 binary from the v0.6.0 release:
-https://github.com/azigler/pinki/releases/tag/v0.6.0. Check with `pinki --version`.
-
-This README follows `main`, and some of it is not in v0.6.0 yet. These features ship
-in the next release: `--within` on `promise` (and `effective_until`); the "still wanted?"
-warning when `amend` moves `until` later, `--automated` and `PINKI_AMEND_ASK_AT`;
-the `on_time` field and the `summary.satisfied_on_time` counts; `dependents`;
-`moved_after_dependents`; and `record_ref`. v0.6.0 refuses the two flags with
-`unexpected argument`, leaves the
-fields and their text markers out, prints no "still wanted?" warning and ignores
-`PINKI_AMEND_ASK_AT`. To use them now, install from `main` (no `--tag`):
-`cargo install --git https://github.com/azigler/pinki --locked`. A `main` build also
-reports `pinki 0.6.0`, so check `pinki promise --help` for `--within`, not the version.
+Or take the prebuilt Linux x86_64 binary from the v0.7.0 release:
+https://github.com/azigler/pinki/releases/tag/v0.7.0. Check with `pinki --version`.
 
 ## Start a ledger and declare a promise
 
@@ -294,11 +283,6 @@ requested id order (the ids come from the ledger):
 resolutions and corrections. Re-read when `ledger_ref` differs. The promise changed
 only if `record_ref` differs, but time alone can still make it `overdue`
 ([A2A-EXTENSION.md](docs/A2A-EXTENSION.md) has the rule).
-`record_ref` is on `main` and not yet in a release: v0.6.0 emits only `ledger_ref`.
-To get it now, install from `main` (no `--tag`):
-`cargo install --git https://github.com/azigler/pinki --locked`.
-A `main` build also reports `pinki 0.6.0`, so check the output for `record_ref`,
-not the version. It ships in the next release.
 
 Pass more ids to carry more records in the same array. These are pinki promise
 fields, not A2A Task status. An open promise has a computed open `state` and

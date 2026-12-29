@@ -11,6 +11,17 @@ tools can depend on them, not merely read them.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
+Deadlines can now depend on another promise. `--within` says "one day after that is done",
+which is better than a guessed time when your work starts at someone else's finish. For
+example, a tester who waits for a free machine can promise a result within 90 minutes of
+the moment the machine is free. Reads also say more: whether a promise was kept on time,
+who waits on it, and whether its record changed since you last read it.
+
+Ledgers from v0.6.0 need no change. One call breaks: `a2a task --ext v0` refuses `--node`
+and `--seat`.
+
 ### Added
 
 - `pinki promise --on ID --within DURATION` gives a dependent promise a horizon
@@ -540,7 +551,8 @@ The nucleus: enough of pinki to actually use, and enough tests to believe it.
   not run while the suite is green. An unexplained gap and a deliberate one look
   identical in a coverage report; these are on the record as deliberate.
 
-[Unreleased]: https://github.com/azigler/pinki/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/azigler/pinki/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/azigler/pinki/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/azigler/pinki/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/azigler/pinki/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/azigler/pinki/compare/v0.3.0...v0.4.0
