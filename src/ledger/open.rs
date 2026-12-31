@@ -8,15 +8,22 @@ use std::ops::Range;
 const MAGIC: &[u8] = b"pinki-open\0";
 const VERSION: u8 = 1;
 
-// Only a regular file with the complete signature and a version byte belongs
-// to us. In particular, an empty file might be a newly created ledger.
-fn existing_copy(path: &Path) -> io::Result<bool> {
+// The published copy needs the complete signature and a version byte.
+// At the temporary name, a writer can die before the header is complete.
+// Accept any prefix of the signature there, including an empty regular file.
+fn existing_copy(path: &Path, temporary: bool) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Ok(meta) if meta.is_file() => {
             let mut header = [0; MAGIC.len() + 1];
-            File::open(path)?.read_exact(&mut header)?;
-            if header.starts_with(MAGIC) {
+            let len = if temporary {
+                meta.len().min(header.len() as u64) as usize
+            } else {
+                header.len()
+            };
+            File::open(path)?.read_exact(&mut header[..len])?;
+            let signature_len = len.min(MAGIC.len());
+            if header[..signature_len] == MAGIC[..signature_len] {
                 return Ok(true);
             }
         }
@@ -117,7 +124,7 @@ impl Source {
         let copy = copy_path(path)?;
         // The ledger lock serializes refreshes, even after a writer dies.
         let tmp = copy.with_added_extension("tmp");
-        if existing_copy(&tmp)? {
+        if existing_copy(&tmp, true)? {
             fs::remove_file(&tmp)?;
         }
         let mut options = OpenOptions::new();
@@ -130,7 +137,7 @@ impl Source {
             file.write_all(hash.as_bytes())?;
             file.write_all(&payload)?;
             drop(file);
-            existing_copy(&copy)?;
+            existing_copy(&copy, false)?;
             fs::rename(&tmp, copy)
         })();
         if result.is_err() {

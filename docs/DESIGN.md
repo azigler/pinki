@@ -429,8 +429,10 @@ Append-only JSONL. Five event types. State is a fold over the log.
 
 After an append, the writer can save a disposable copy at `<ledger>.open`.
 Readers and writers follow ledger symlinks to use the same copy. The writer
-uses `<ledger>.open.tmp` for the new copy. At either name it replaces only
-a regular file with pinki's open list signature and a version byte.
+uses `<ledger>.open.tmp` for the new copy. At either name it can replace a
+regular file with pinki's open list signature and a version byte. At the
+temporary name it can also replace an empty regular file or one that contains
+only the beginning of that header.
 
 It copies the original events for open promises and their chains of antecedents,
 plus the declaration count and warning locations. The writer renames a new file

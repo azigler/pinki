@@ -6116,7 +6116,7 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //   src/ledger.rs 721,734 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
-// column is larger than this list (54 against 19). The difference is not a set of
+// column is larger than this list (55 against 19). The difference is not a set of
 // hidden gaps — no source line accounts for it. pinki is built twice under coverage,
 // once as the binary the tests here drive and once as the unit-test harness, and a
 // function present in both but exercised in only one is billed as missed lines against
@@ -8214,7 +8214,7 @@ mod open_list {
 
     const MAGIC: &[u8] = b"pinki-open\0";
 
-    fn check_collision(name: &str) {
+    fn check_collision(name: &str, keeps_short_header: bool) {
         let s = Scratch::new();
         let path = s.dir.join(name);
         let write = || {
@@ -8227,10 +8227,18 @@ mod open_list {
         s.run_with_bare_ledger(name, DECLARE).expect(0);
         let ledger = fs::read(&path).unwrap();
         assert!(ledger.starts_with(b"{"));
-        for bytes in [&ledger[..], b"", b"notes", b"\x01other", MAGIC] {
+        let preserve = |bytes: &[u8]| {
             fs::write(&path, bytes).unwrap();
             write();
             assert!(fs::read(&path).unwrap() == bytes, "{name} was replaced");
+        };
+        for bytes in [&ledger[..], b"notes", b"\x01other", b"pinki-opex"] {
+            preserve(bytes);
+        }
+        if keeps_short_header {
+            for len in 0..=MAGIC.len() {
+                preserve(&MAGIC[..len]);
+            }
         }
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
@@ -8251,25 +8259,33 @@ mod open_list {
 
     #[test]
     fn preserve_foreign_copy() {
-        check_collision("work.open");
+        check_collision("work.open", true);
     }
 
     #[test]
     fn recover_interrupted_refresh() {
         let (s, copy) = sample();
         let tmp = copy.with_added_extension("tmp");
-        let mut partial = fs::read(&copy).unwrap();
-        partial.truncate(MAGIC.len() + 1);
-        fs::write(&tmp, partial).unwrap();
-        let id = s.promise("after interruption", "a", "b", FUTURE);
-        assert!(!tmp.try_exists().unwrap(), "leftover copy still present");
-        let fresh = fs::read(&copy).unwrap();
-        assert!(fresh.windows(id.len()).any(|w| w == id.as_bytes()));
+        let original = fs::read(&copy).unwrap();
+        for len in 0..=MAGIC.len() + 1 {
+            fs::write(&tmp, &original[..len]).unwrap();
+            assert_eq!(fs::read(&tmp).unwrap(), original[..len]);
+            let id = s.promise("after interruption", "a", "b", FUTURE);
+            assert!(
+                !tmp.try_exists().unwrap(),
+                "{len}-byte leftover still present"
+            );
+            let fresh = fs::read(&copy).unwrap();
+            assert!(
+                fresh.windows(id.len()).any(|w| w == id.as_bytes()),
+                "copy stayed stale after a {len}-byte leftover"
+            );
+        }
     }
 
     #[test]
     fn preserve_foreign_temporary_file() {
-        check_collision("work.open.tmp");
+        check_collision("work.open.tmp", false);
         let (s, copy) = sample();
         let tmp = copy.with_added_extension("tmp");
         let original = fs::read(&copy).unwrap();
