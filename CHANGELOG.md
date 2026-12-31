@@ -11,6 +11,34 @@ tools can depend on them, not merely read them.
 
 ## [Unreleased]
 
+### Changed
+
+- Writers refuse a device or a pipe as the ledger on Unix.
+- `pinki ls` can list open promises faster. Writers keep a disposable
+  `<ledger>.open` beside the ledger. Reads check the
+  entire ledger and fall back to it if the copy is missing or stale.
+
+### Fixed
+
+- A torn final event no longer blocks the ledger. pinki warns with the file
+  and line number, preserves the fragment and marks it on the next append.
+  Other malformed lines still fail. Older builds cannot read marked fragments.
+- All five writers lock the ledger before checking it. Concurrent declarations
+  and resolutions now get the same refusals as sequential ones. Writers time
+  out after 30 seconds with exit 1. They release the lock before printing.
+  On Unix, they reopen a ledger replaced while they waited. Readers take no lock.
+
+## [0.7.0] - 2026-12-29
+
+Deadlines can now depend on another promise. `--within` says "one day after that is done",
+which is better than a guessed time when your work starts at someone else's finish. For
+example, a tester who waits for a free machine can promise a result within 90 minutes of
+the moment the machine is free. Reads also say more: whether a promise was kept on time,
+who waits on it, and whether its record changed since you last read it.
+
+Ledgers from v0.6.0 need no change. One call breaks: `a2a task --ext v0` refuses `--node`
+and `--seat`.
+
 ### Added
 
 - `pinki promise --on ID --within DURATION` gives a dependent promise a horizon
@@ -68,24 +96,11 @@ tools can depend on them, not merely read them.
 
 ### Changed
 
-- Writers refuse a device or a pipe as the ledger on Unix.
-
-- `pinki ls` can list open promises faster. Writers keep a disposable
-  `<ledger>.open` beside the ledger. Reads check the
-  entire ledger and fall back to it if the copy is missing or stale.
-
 - **Breaking change for scripts.** `a2a task --ext v0` now exits 2 if passed
   `--node` or `--seat`. Remove both flags from v0 calls.
 
 ### Fixed
 
-- A torn final event no longer blocks the ledger. pinki warns with the file
-  and line number, preserves the fragment and marks it on the next append.
-  Other malformed lines still fail. Older builds cannot read marked fragments.
-- All five writers lock the ledger before checking it. Concurrent declarations
-  and resolutions now get the same refusals as sequential ones. Writers time
-  out after 30 seconds with exit 1. They release the lock before printing.
-  On Unix, they reopen a ledger replaced while they waited. Readers take no lock.
 - An append to a ledger whose last line has no newline keeps both events readable.
   Before, the two events ran together and no verb could read the ledger again.
 - A saved `amend` exits 0 also when its warnings cannot be written to stderr.
@@ -553,7 +568,8 @@ The nucleus: enough of pinki to actually use, and enough tests to believe it.
   not run while the suite is green. An unexplained gap and a deliberate one look
   identical in a coverage report; these are on the record as deliberate.
 
-[Unreleased]: https://github.com/azigler/pinki/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/azigler/pinki/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/azigler/pinki/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/azigler/pinki/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/azigler/pinki/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/azigler/pinki/compare/v0.3.0...v0.4.0
