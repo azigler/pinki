@@ -396,10 +396,8 @@ fn locked_file(path: &Path, create: bool, timeout: Duration) -> io::Result<File>
     options.create(create).read(true).append(true);
     loop {
         let file = options.open(path)?;
-        // A read/write pipe keeps its own write end alive, so the read
-        // would never see EOF. Keep only a reader for validation.
         #[cfg(unix)]
-        let file = {
+        {
             let kind = file.metadata()?.file_type();
             // Devices such as /dev/full can supply bytes without end.
             if kind.is_char_device() || kind.is_block_device() {
@@ -409,11 +407,12 @@ fn locked_file(path: &Path, create: bool, timeout: Duration) -> io::Result<File>
                 ));
             }
             if kind.is_fifo() {
-                File::open(path)?
-            } else {
-                file
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "cannot use a pipe as a ledger",
+                ));
             }
-        };
+        }
         let mut result = file.try_lock();
         while matches!(result, Err(TryLockError::WouldBlock)) {
             std::thread::sleep(Duration::from_millis(5));

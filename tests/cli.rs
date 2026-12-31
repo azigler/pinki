@@ -6113,7 +6113,7 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 //
 //   src/event.rs 728      `panic!` in `every_event_type_round_trips`.
 //   src/event.rs 928      `panic!` in `meta_survives_a_round_trip_on_every_event_type`.
-//   src/ledger.rs 722,735 `other => panic!("expected Malformed, …")`.
+//   src/ledger.rs 721,734 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
 // column is larger than this list (54 against 19). The difference is not a set of
@@ -7942,40 +7942,78 @@ fn waiting_writer_follows_path() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn writer_reads_stdin_pipe() {
-    let scratch = Scratch::new();
-    scratch.run(DECLARE).expect(0);
+fn expect_pipe_refusal(path: &Path, stdin: Stdio) {
     let mut child = Command::new(BIN)
-        .env("PINKI_LEDGER", "/dev/stdin")
+        .env("PINKI_LEDGER", path)
         .args(DECLARE)
-        .stdin(Stdio::piped())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&fs::read(scratch.ledger()).unwrap())
-        .unwrap();
-    // Opening a pipe for both reading and appending keeps its own write
-    // end alive. Bound this test in case the reader never reaches EOF.
     let start = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed().as_secs() >= 5 {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("writer never reached EOF");
+            panic!("writer did not refuse {} within 5 seconds", path.display());
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8(output.stderr).unwrap();
-    assert!(err.contains("already declared"), "{err}");
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("cannot use a pipe as a ledger"), "{err}");
     assert!(output.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+fn stdin_pipe(bytes: &[u8]) -> Stdio {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(bytes).unwrap();
+    Stdio::from(reader)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_empty_stdin_pipe() {
+    expect_pipe_refusal(Path::new("/dev/stdin"), stdin_pipe(b""));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_populated_stdin_pipe() {
+    let scratch = Scratch::new();
+    scratch.run(DECLARE).expect(0);
+    let ledger = fs::read(scratch.ledger()).unwrap();
+    let listed = Command::new(BIN)
+        .env("PINKI_LEDGER", "/dev/stdin")
+        .arg("ls")
+        .stdin(stdin_pipe(&ledger))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(String::from_utf8(listed.stdout).unwrap().contains("shared"));
+    expect_pipe_refusal(Path::new("/dev/stdin"), stdin_pipe(&ledger));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_held_open_fifo() {
+    let scratch = Scratch::new();
+    let fifo = scratch.dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    // Linux lets the test process open both ends without a peer.
+    let _holder = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    expect_pipe_refusal(&fifo, Stdio::null());
 }
 
 #[test]

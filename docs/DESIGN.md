@@ -833,9 +833,9 @@ warnings or results. Readers never lock. This requires cooperating writers
 on a filesystem that supports file locks. An older binary or an editor can
 still write without taking the lock.
 
-A pipe can report length zero even when it has input. Writers read it to
-EOF for validation. Use a regular file for appends. On Unix, writers refuse
-device files because some devices never reach EOF.
+Use a regular file for appends. On Unix, writers refuse pipes and devices
+before reading them because they may never reach EOF. Read-only commands
+can still read a ledger from a pipe.
 
 ---
 
