@@ -425,6 +425,45 @@ and the full tree with `ls --tree --all`.
 
 Append-only JSONL. Five event types. State is a fold over the log.
 
+### The open list
+
+After an append, the writer can save a disposable copy at `<ledger>.open`.
+Readers and writers follow ledger symlinks to use the same copy. The writer
+uses `<ledger>.open.tmp` for the new copy. At either name it can replace a
+regular file with pinki's open list signature and a version byte. At the
+temporary name it can also replace an empty regular file or one that contains
+only the beginning of that header.
+
+It copies the original events for open promises and their chains of antecedents,
+plus the declaration count and warning locations. The writer renames a new file
+into place under the ledger lock. Folding the events and refreshing the copy
+keep the lock about 55 ms longer on a ledger of 18,000 rows. Failure to save
+the copy leaves the append valid.
+
+For an open list, `ls` checks a version and a BLAKE3 digest covering every byte
+of the ledger and the copy's contents, then folds the copied events at the
+current time. A missing or invalid copy, or a request for terminal states,
+uses the full ledger. Reads never rebuild the copy.
+
+### Interrupted writes
+
+Read by physical line, decoding each separately so a split UTF-8 character
+cannot hide earlier events. At an unterminated line, read once more from the
+same offset in case a writer has finished. Count a readable event even without
+a final LF. Skip blank lines as usual. If a readable event is followed by
+anything except JSON whitespace on that line, exit 1 and name the line.
+If an unterminated line has no readable event at the start,
+warn on stderr with the file and line number and keep reading the intact events.
+
+The next writer appends a unit separator (byte `0x1f`), `pinki-torn-sha256:`,
+the 64 lowercase hex digits of SHA-256 over the fragment and an LF before its
+event. This keeps every byte in place. The separator cannot occur unescaped in
+JSON. If that append also tears before the LF, the next marker covers the entire
+remaining fragment, including any partial marker. Only a matching suffix lets
+a reader skip a malformed terminated line. It still warns. An edit that breaks
+the checksum or any other malformed terminated line fails with exit 1.
+A2A snapshots omit damaged lines so the same events produce the same output.
+
 ### Building readers
 
 If a reader keeps a cursor, advance it only after rendering the full range it
@@ -435,7 +474,7 @@ writes the log (for example, to compact or trim it) is a second **writer**, not 
 reader. It needs merge discipline with every other writer. Append-only readers
 leave the log intact.
 
-Every new CLI line has a `source` beside its `ts`: `cli` means pinki stamped the
+Every new CLI event has a `source` beside its `ts`: `cli` means pinki stamped the
 current second at append; `supplied` means the caller passed `--ts ISO` (or `ts` in
 a stdin promise record). All five write verbs accept `--ts`. A supplied timestamp
 may be in the past. The CLI refuses one more than 300 seconds beyond its current
@@ -481,8 +520,8 @@ Four properties make this small enough to belong here:
   ledger with amends in it needs this version or later. That refusal is the reason this
   version is the first *forward-tolerant* one: an event whose `type` it does not know
   is read, warned about on stderr with its line number, and ignored by the fold, so the
-  next event type this format grows will not cost anyone the rest of their file. A line
-  that is not an event at all is still fatal.
+  next event type this format grows will not cost anyone the rest of their file. Malformed lines
+  outside the interrupted write rule above remain fatal.
 - **Only the debtor may amend.** A promise is the debtor's own declaration, so moving
   its horizon is a new act by the same party. A *creditor* or third party who thinks a
   deadline should move is making an assessment, which is a different speech act and
@@ -625,11 +664,8 @@ which is what it showed before.
 `resolve` line. As with an amend's "latest", timestamps do not affect this choice.
 
 **Unknown event types.** A reader that meets a `type` it does not know keeps the line,
-says so on stderr with its line number, and folds without it. That is not the same
-tolerance as skipping a line it could not parse at all — that one stays fatal, because
-§4's own point is that quietly dropping a line you cannot read is truncation told one
-line at a time. The distinction is "an event I have not heard of" versus "not an
-event."
+says so on stderr with its line number, and folds without it. This rule applies
+only to readable events. The interrupted write rule above governs damage.
 
 **`meta` on any of the five.** §1's open door is not only the record's. Amending,
 resolving, correcting and assessing carry their own provenance in an adopting system — which
@@ -657,7 +693,8 @@ property you can check rather than a promise you have to take: mutate every `met
 a ledger and every computed state is identical.
 
 Because state is a fold, the log is the whole system. Copy the file and you have
-copied the state. Concatenate two ledgers and you have a joined view. Truncate it
+copied the state. Concatenate ledgers at line boundaries for a joined view.
+Before joining, terminate a whole last event or mark a torn tail as above. Truncate it
 and you have lied to yourself, which is a property, not a feature.
 
 That claim is also why `meta` exists. "The log is the whole system" is only true for
@@ -786,6 +823,22 @@ the file is missing; an existing empty file reads as empty. `a2a card` needs no
 ledger. Writing verbs append JSON events; read verbs print text or JSON. There is
 no state anywhere else, no daemon, and no network.
 
+All five writing verbs take an exclusive advisory lock on the ledger file
+before reading it. The lock covers the ledger checks, append and refresh of the
+open list. A competing writer retries for up to 30 seconds, then exits 1 without
+appending.
+On Unix, after locking, the writer compares the device and inode of the
+open file with the path. If the path changed or disappeared, it reopens
+under the same deadline. Closing the descriptor releases the lock,
+including on process death. Writers release the lock before printing
+warnings or results. Readers never lock. This requires cooperating writers
+on a filesystem that supports file locks. An older binary or an editor can
+still write without taking the lock.
+
+Use a regular file for appends. On Unix, writers refuse pipes and devices
+before reading them because they may never reach EOF. Read-only commands
+can still read a ledger from a pipe.
+
 ---
 
 ## 6. What pinki is not
@@ -806,6 +859,10 @@ Each of these is a real thing people will ask for. Each is a no, with a reason.
 - **Not the truth.** See below.
 
 ## 7. The honest limit
+
+The ledger alone is the source of truth. Copying just the ledger still copies
+the entire state. Leave `<ledger>.open` behind when copying or joining logs.
+The digest detects changes and damage. It does not authenticate a writer.
 
 Two known problems, neither of which pinki solves.
 

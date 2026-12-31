@@ -264,6 +264,7 @@ impl<'a> Fold<'a> {
     }
 
     /// Did the ledger declare no promises at all?
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
@@ -481,7 +482,7 @@ pub fn fold<'a>(events: &'a [Event], now: Timestamp) -> Fold<'a> {
                 });
             }
             // An event type this build does not know changes nothing it could compute.
-            // The line is not lost — it is still in the file, and `ledger::read_at`
+            // The line is not lost — it is still in the file, and the ledger reader
             // already said so on stderr — but the fold has no reading of it to offer,
             // and inventing one would be worse than declining to.
             EventBody::Unknown => {}
@@ -1256,7 +1257,7 @@ mod tests {
     fn a_fold_ignores_an_event_type_it_does_not_know() {
         // Forward tolerance, through the real deserializer rather than around it: a
         // line whose `type` this build has never heard of is read (see
-        // `ledger::read_at`, which also warns), and then changes nothing the fold
+        // `ledger::read_existing`, which also warns), and then changes nothing the fold
         // computes. The answer is the one the known events alone produce.
         let lines = [
             r#"{"ts":"2026-08-28T20:14:03Z","type":"promise","id":"pnk_a","promise":"do the pnk_a thing","by":"…/debtor","to":"…/creditor","until":"2026-09-01T17:00:00Z"}"#,

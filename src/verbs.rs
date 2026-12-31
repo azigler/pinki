@@ -1,9 +1,8 @@
 //! The nine verbs — DESIGN.md §5.
 //!
-//! Every verb is the same three moves: read the ledger, fold it into states at
-//! `now`, and then either print or append exactly one event. Nothing here holds
-//! state between runs, nothing caches, and nothing touches anything but the ledger
-//! file (§5: "There is no state anywhere else, no daemon, and no network.").
+//! Writers lock the ledger before reading and folding it. They release the lock
+//! on refusal or after appending and refreshing the disposable open list.
+//! Readers take no lock. The ledger alone holds the state.
 //!
 //! ## Where validation lives
 //!
@@ -238,17 +237,37 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         None => None,
     };
 
-    let mut events = read_ledger()?;
+    // Validate before creating a ledger, but stamp a new event only after
+    // acquiring the lock.
+    let task = incoming
+        .task
+        .as_deref()
+        .map(|s| non_blank(s, "`task`"))
+        .transpose()?;
+    let on = incoming
+        .on
+        .as_deref()
+        .map(|s| non_blank(s, "`on`"))
+        .transpose()?;
+    let supplied_ts = supplied_timestamp(incoming.ts.as_deref())?;
+    let (mut writer, events) = ledger::Writer::open(&ledger::path(), true)?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(incoming.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
+    // Only declarations reserve a supplied id or establish an antecedent.
+    // Neither check needs to compute every promise's current state.
+    let declared = |id: &str| {
+        events
+            .iter()
+            .any(|e| matches!(&e.body, EventBody::Promise(p) if p.id == id))
+    };
     let id = match supplied {
         // Being permissive about the *shape* is safe because uniqueness is not
         // negotiable: this is §4's first-declaration-wins guard, and it does not care
         // which space the id came from. A supplied id that collides with one pinki
         // minted earlier is refused by exactly this line.
         Some(given) => {
-            if fold(&events, now).get(&given).is_some() {
+            if declared(&given) {
                 return Err(Fail::Op(format!(
                     "`{given}` is already declared in {} — ids are stable, so pinki will not \
                      redeclare one (§4: the first declaration wins)",
@@ -266,24 +285,19 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         }
     };
 
-    let on = match incoming.on {
-        Some(antecedent) => {
-            let antecedent = non_blank(&antecedent, "`on`")?;
-            // §3's table and the fold both read an unknown antecedent as
-            // `conditional` — "an id this ledger has never heard of has certainly not
-            // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
-            // and half a conversation is a normal thing to hold.
-            if fold(&events, now).get(&antecedent).is_none() {
-                eprintln!(
-                    "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
+    if let Some(antecedent) = &on {
+        // §3's table and the fold both read an unknown antecedent as
+        // `conditional` — "an id this ledger has never heard of has certainly not
+        // satisfied" — so this is a warning, not a refusal. Ledgers get joined,
+        // and half a conversation is a normal thing to hold.
+        if !declared(antecedent) {
+            writer.warn(format_args!(
+                "pinki: warning: nothing in {} declares `{antecedent}`; recording the \
                      promise as conditional on it anyway",
-                    ledger::path().display()
-                );
-            }
-            Some(antecedent)
+                ledger::path().display()
+            ));
         }
-        None => None,
-    };
+    }
 
     let record = Promise {
         id: id.clone(),
@@ -293,20 +307,16 @@ fn promise(args: PromiseArgs) -> Result<(), Fail> {
         on,
         until,
         within,
-        task: match incoming.task {
-            Some(task) => Some(non_blank(&task, "`task`")?),
-            None => None,
-        },
+        task,
         // Attached below, the one way every event type gets it.
         meta: None,
     };
 
     let event =
         Event::new(event_ts, EventBody::promise(record).with_meta(meta)).with_source(source);
-    append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &id);
+    report(state, &id);
     Ok(())
 }
 
@@ -396,9 +406,15 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
     };
     let meta = meta_flag(args.meta.as_deref())?;
 
-    let mut events = read_ledger()?;
+    let supplied_by = args
+        .by
+        .as_deref()
+        .map(|by| non_blank(by, "`by`"))
+        .transpose()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
+    let (writer, events) = read_ledger(&args.id, "amend")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     let (by, binding_limit, move_number) = {
         let folded = fold(&events, now);
@@ -419,9 +435,8 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         }
 
         let debtor = view.record.by.clone();
-        let by = match &args.by {
+        let by = match supplied_by {
             Some(given) => {
-                let given = non_blank(given, "`by`")?;
                 if given != debtor {
                     return Err(Fail::Op(format!(
                         "`{given}` may not amend `{}`: moving a horizon is the debtor's own act, \
@@ -462,7 +477,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         EventBody::amend(&args.id, by, until, reason).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
+    let state = writer.append(events, event, now)?;
 
     if let Some(relative) = binding_limit {
         let _ = writeln!(
@@ -494,9 +509,7 @@ fn amend(args: AmendArgs) -> Result<(), Fail> {
         }
     }
 
-    events.push(event);
-
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -514,9 +527,15 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         .map(|note| non_blank(note, "--note"))
         .transpose()?;
 
-    let mut events = read_ledger()?;
+    let supplied_by = args
+        .by
+        .as_deref()
+        .map(|by| non_blank(by, "`by`"))
+        .transpose()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
+    let (writer, events) = read_ledger(&args.id, "resolve")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     let default_by = {
         let folded = fold(&events, now);
@@ -571,10 +590,7 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         default_by
     };
 
-    let by = match args.by {
-        Some(by) => non_blank(&by, "`by`")?,
-        None => default_by,
-    };
+    let by = supplied_by.unwrap_or(default_by);
 
     let body = match outcome {
         Outcome::Satisfied(evidence) => EventBody::satisfied(&args.id, by, evidence),
@@ -589,10 +605,9 @@ fn resolve(args: ResolveArgs) -> Result<(), Fail> {
         *slot = note;
     }
     let event = Event::new(event_ts, body.with_meta(meta)).with_source(source);
-    append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -748,9 +763,10 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         None
     };
 
-    let mut events = read_ledger()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
+    let (writer, events) = read_ledger(&args.id, "correct")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
     {
         let folded = fold(&events, now);
         let view = folded
@@ -770,6 +786,7 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
             )));
         }
         if view.state.as_str() == outcome.as_str() {
+            drop(writer);
             println!(
                 "`{}` is already {}: correction is a no-op (§4); nothing was appended",
                 args.id,
@@ -784,9 +801,8 @@ fn correct(args: CorrectArgs) -> Result<(), Fail> {
         EventBody::correction(&args.id, outcome, by, reason, evidence).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
-    events.push(event);
-    report(&events, now, &args.id);
+    let state = writer.append(events, event, now)?;
+    report(state, &args.id);
     Ok(())
 }
 
@@ -813,9 +829,10 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
     let state = if args.retracted { RETRACTED } else { VIOLATED };
     let meta = meta_flag(args.meta.as_deref())?;
 
-    let mut events = read_ledger()?;
+    let supplied_ts = supplied_timestamp(args.ts.as_deref())?;
+    let (writer, events) = read_ledger(&args.id, "assess")?;
     let now = now_to_the_second();
-    let (event_ts, source) = event_timestamp(args.ts.as_deref(), now)?;
+    let (event_ts, source) = supplied_ts.unwrap_or_else(|| (now.to_string(), "cli"));
 
     // An already-resolved promise may still be assessed. §4: an assessment is "never
     // terminal", and §3 wants contradicting judgments visible rather than suppressed
@@ -837,10 +854,9 @@ fn assess(args: AssessArgs) -> Result<(), Fail> {
         EventBody::assessment(&args.id, state, observer, note, supersedes).with_meta(meta),
     )
     .with_source(source);
-    append(&event)?;
-    events.push(event);
+    let state = writer.append(events, event, now)?;
 
-    report(&events, now, &args.id);
+    report(state, &args.id);
     Ok(())
 }
 
@@ -1093,11 +1109,19 @@ fn print_graph_rows(visits: &[GraphVisit<'_, '_>], folded: &Fold<'_>) {
 }
 
 fn ls(args: LsArgs) -> Result<(), Fail> {
-    let events = read_existing_ledger()?;
-    let now = now_to_the_second();
-    let folded = fold(&events, now);
-
     let scope = args.scope();
+    let open_only = match &scope {
+        Scope::Open | Scope::Overdue => true,
+        Scope::State(state) => matches!(state.as_str(), "conditional" | "detached" | "overdue"),
+        Scope::All => false,
+    };
+    let (events, total) = if open_only {
+        ledger::read_open().map_err(|e| Fail::Op(e.to_string()))?
+    } else {
+        (read_existing_ledger()?, None)
+    };
+    let folded = fold(&events, now_to_the_second());
+    let total = total.unwrap_or_else(|| folded.len());
     let rows: Vec<&PromiseView> = folded
         .iter()
         .filter(|view| match scope {
@@ -1120,28 +1144,36 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
         if args.json {
             println!("{}", encode(&tree_json(&visits, &folded))?);
         } else if visits.is_empty() {
-            print_empty_ls(&folded);
+            print_empty_ls(total);
         } else {
             print_graph_rows(&visits, &folded);
         }
         return Ok(());
     }
 
-    if args.json {
-        let json: Vec<Row> = rows.iter().map(|view| row(view)).collect();
-        // An empty ledger prints `[]` and exits 0: nobody has promised anything, which
-        // is a legitimate state and not an error.
-        println!("{}", encode(&json)?);
-        return Ok(());
-    }
-
-    if rows.is_empty() {
+    if !args.json && rows.is_empty() {
         // Silence would be ambiguous here: an empty ledger and a filter that hid
         // everything look identical on stdout. The note goes to stderr so the table
         // stays exactly as machine-readable as it was, and the exit code stays 0 —
         // nobody having promised anything is a legitimate state, not an error. The
         // file exists to get here; a missing one already failed in the read above.
-        print_empty_ls(&folded);
+        print_empty_ls(total);
+        return Ok(());
+    }
+
+    flat(&rows, args.json, |line| println!("{line}"))
+}
+
+pub(crate) fn flat(
+    rows: &[&PromiseView],
+    json: bool,
+    mut emit: impl FnMut(fmt::Arguments<'_>),
+) -> Result<(), Fail> {
+    if json {
+        let json: Vec<Row> = rows.iter().map(|view| row(view)).collect();
+        // An empty ledger prints `[]` and exits 0: nobody has promised anything, which
+        // is a legitimate state and not an error.
+        emit(format_args!("{}", encode(&json)?));
         return Ok(());
     }
 
@@ -1158,20 +1190,20 @@ fn ls(args: LsArgs) -> Result<(), Fail> {
 
     for (((view, party), label), until) in rows.iter().zip(parties.iter()).zip(&labels).zip(&untils)
     {
-        println!(
+        emit(format_args!(
             "{:<id_width$}  {:<state_width$}  {:<until_width$}  {:<party_width$}  {}",
             view.id(),
             label,
             until,
             party,
             ellipsize(&view.record.promise, 56),
-        );
+        ));
     }
     Ok(())
 }
 
-fn print_empty_ls(folded: &Fold<'_>) {
-    if folded.is_empty() {
+fn print_empty_ls(total: usize) {
+    if total == 0 {
         eprintln!(
             "pinki: the ledger at {} holds no promises",
             ledger::absolute_path().display()
@@ -1179,7 +1211,7 @@ fn print_empty_ls(folded: &Fold<'_>) {
     } else {
         eprintln!(
             "pinki: no promises match; the ledger holds {} — `pinki ls --all` shows every state",
-            folded.len()
+            total
         );
     }
 }
@@ -1856,10 +1888,21 @@ fn short_hostname() -> Result<String, Fail> {
 
 // ---------------------------------------------------------------- shared
 
-/// Read the ledger for a verb about to append, or fail operationally. A missing file
-/// is an empty ledger: the append will create it.
-fn read_ledger() -> Result<Vec<Event>, Fail> {
-    ledger::read().map_err(|e| Fail::Op(e.to_string()))
+impl From<ledger::Error> for Fail {
+    fn from(error: ledger::Error) -> Self {
+        Fail::Op(error.to_string())
+    }
+}
+
+/// These verbs require a declaration. A missing file contains none and
+/// must stay absent on refusal.
+fn read_ledger(id: &str, verb: &str) -> Result<(ledger::Writer, Vec<Event>), Fail> {
+    match ledger::Writer::open(&ledger::path(), false) {
+        Err(ledger::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Err(unknown_id(id, verb))
+        }
+        result => Ok(result?),
+    }
 }
 
 /// Read the ledger for a verb that only reads, or fail operationally. A missing file
@@ -1867,11 +1910,6 @@ fn read_ledger() -> Result<Vec<Event>, Fail> {
 /// directory that holds no ledger would be a false "you owe nothing".
 pub(crate) fn read_existing_ledger() -> Result<Vec<Event>, Fail> {
     ledger::read_existing().map_err(|e| Fail::Op(e.to_string()))
-}
-
-/// Append one event, or fail operationally.
-fn append(event: &Event) -> Result<(), Fail> {
-    ledger::append(event).map_err(|e| Fail::Op(e.to_string()))
 }
 
 /// `now`, truncated to the second.
@@ -1887,11 +1925,12 @@ fn now_to_the_second() -> Timestamp {
 /// Allow small clock disagreement during import, without accepting future history.
 const MAX_FUTURE_SKEW_SECONDS: i64 = 300;
 
-/// Choose the event's timestamp and its honest provenance label.
-fn event_timestamp(supplied: Option<&str>, now: Timestamp) -> Result<(String, &'static str), Fail> {
+/// Check supplied history before locking. Stamp live events after the wait.
+fn supplied_timestamp(supplied: Option<&str>) -> Result<Option<(String, &'static str)>, Fail> {
     let Some(raw) = supplied else {
-        return Ok((now.to_string(), "cli"));
+        return Ok(None);
     };
+    let now = now_to_the_second();
     let parsed = Timestamp::from_str(raw.trim()).map_err(|e| {
         Fail::Usage(format!(
             "--ts `{raw}` is not an ISO-8601 instant: {e}. An event timestamp needs an offset (§4). Nothing was appended"
@@ -1907,14 +1946,13 @@ fn event_timestamp(supplied: Option<&str>, now: Timestamp) -> Result<(String, &'
     // Assessment references have one-second precision (§7). Store all new events at
     // that precision so two spellings of the same instant cannot create two names.
     let second = Timestamp::from_second(parsed.as_second()).unwrap_or(parsed);
-    Ok((second.to_string(), "supplied"))
+    Ok(Some((second.to_string(), "supplied")))
 }
 
 /// What every mutating verb prints: the id, a tab, and the state the ledger now folds
 /// to. One line, two fields, `cut -f1`-able.
-fn report(events: &[Event], now: Timestamp, id: &str) {
-    let folded = fold(events, now);
-    let state = folded.state(id).map(State::as_str).unwrap_or("unknown");
+fn report(state: Option<State>, id: &str) {
+    let state = state.map(State::as_str).unwrap_or("unknown");
     println!("{id}\t{state}");
 }
 

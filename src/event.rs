@@ -59,7 +59,7 @@ pub const VIOLATED: &str = "violated";
 /// degradation: it shows both lines, bare, exactly as it did before this field existed.
 pub const RETRACTED: &str = "retracted";
 
-/// One line of the ledger.
+/// One whole event in the ledger.
 ///
 /// `ts` is kept as the raw ISO-8601 string it arrived as. Event selection uses log
 /// order. Timestamp-derived facts parse instants when needed and report unreadable
@@ -215,12 +215,9 @@ pub enum EventBody {
     ///
     /// It exists so that **one unknown line cannot cost you the whole ledger**. Without
     /// it, a v0.1.0 reader handed a ledger containing an `amend` refuses to read the
-    /// file at all: the parse fails, and [`crate::ledger::read_at`] treats a line it
-    /// cannot parse as fatal — correctly, because a line silently skipped is §4's
-    /// truncation told one line at a time. This variant draws the distinction that
-    /// makes both rules true: a line that is *not an event* is still fatal, while an
-    /// event of a type this build has not heard of is read, counted, warned about on
-    /// stderr, and ignored by the fold.
+    /// file at all. This variant keeps an unfamiliar event readable. The reader
+    /// counts it, warns on stderr and leaves it out of the fold. Only the ledger
+    /// reader can distinguish a torn write from other malformed lines (§4).
     ///
     /// The body is deliberately dropped rather than kept: pinki never rewrites a line
     /// it read, so nothing here is ever serialized back out, and holding a payload

@@ -11,6 +11,23 @@ tools can depend on them, not merely read them.
 
 ## [Unreleased]
 
+### Changed
+
+- Writers refuse a device or a pipe as the ledger on Unix.
+- `pinki ls` can list open promises faster. Writers keep a disposable
+  `<ledger>.open` beside the ledger. Reads check the
+  entire ledger and fall back to it if the copy is missing or stale.
+
+### Fixed
+
+- A torn final event no longer blocks the ledger. pinki warns with the file
+  and line number, preserves the fragment and marks it on the next append.
+  Other malformed lines still fail. Older builds cannot read marked fragments.
+- All five writers lock the ledger before checking it. Concurrent declarations
+  and resolutions now get the same refusals as sequential ones. Writers time
+  out after 30 seconds with exit 1. They release the lock before printing.
+  On Unix, they reopen a ledger replaced while they waited. Readers take no lock.
+
 ## [0.7.0] - 2026-12-29
 
 Deadlines can now depend on another promise. `--within` says "one day after that is done",

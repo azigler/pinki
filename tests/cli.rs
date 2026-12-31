@@ -198,8 +198,7 @@ impl Scratch {
         run.id()
     }
 
-    /// Every ledger line, parsed. Panics on a line that is not JSON — the ledger this
-    /// binary wrote is always JSONL, and a test should say so loudly if it is not.
+    /// Parse an intact ledger. Tests with torn fragments check the raw bytes.
     fn events(&self) -> Vec<serde_json::Map<String, serde_json::Value>> {
         self.lines()
             .iter()
@@ -6082,29 +6081,29 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 // Unreachable defensive code — the arm exists so the fold cannot panic on a ledger
 // somebody else wrote, and the surrounding code makes it unconstructible:
 //
-//   src/state.rs 332  graph walk finds no view. Its roots and child ids come from
+//   src/state.rs 333  graph walk finds no view. Its roots and child ids come from
 //                     the fold, which creates the corresponding views.
-//   src/state.rs 554   `_ => State::Conditional` when a declared id has no memo entry.
+//   src/state.rs 555   `_ => State::Conditional` when a declared id has no memo entry.
 //                      Every id in `order` is solved before this runs, and `solve`
 //                      only ever terminates with `Memo::Done`.
-//   src/state.rs 696-698  the dangling arm in `solve`, for an id with no record.
+//   src/state.rs 697-699  the dangling arm in `solve`, for an id with no record.
 //                      `solve` is called only for ids in `records`, and an antecedent
 //                      is `contains_key`-checked before it is pushed on the stack, so
 //                      `self.records.get(current)` is always `Some`.
-//   src/state.rs 717   `None => State::Detached` for a resolution that is not one.
+//   src/state.rs 718   `None => State::Detached` for a resolution that is not one.
 //                      Only `EventBody::Resolve` events enter `resolutions`, and
 //                      `Event::resolution()` returns `Some` for exactly those.
-//   src/verbs.rs 895   `_ => None` over `view.assessments`, which `fold` fills only
+//   src/verbs.rs 911   `_ => None` over `view.assessments`, which `fold` fills only
 //                      from `EventBody::Assess` events.
-//   src/verbs.rs 722  correction `--as` fallback: clap accepts only the five outcomes.
-//   src/verbs.rs 1352,1443,1469,1525  typed event fallbacks: the fold stores only
+//   src/verbs.rs 737  correction `--as` fallback: clap accepts only the five outcomes.
+//   src/verbs.rs 1384,1475,1501,1557  typed event fallbacks: the fold stores only
 //                      matching event types in these read-model fields.
 //   src/export.rs 300,324  typed event fallbacks: the fold stores only Assess and
 //                      Correct events in the corresponding collections.
 //
 // Unreachable from a test harness:
 //
-//   src/verbs.rs 323   the `io::stdin().is_terminal()` refusal. A child spawned by a
+//   src/verbs.rs 333   the `io::stdin().is_terminal()` refusal. A child spawned by a
 //                      test never has a tty on stdin, and giving it one would mean a
 //                      pty dependency — which Cargo.toml exists to refuse. Exercised
 //                      by hand: `pinki promise` at a prompt.
@@ -6112,12 +6111,12 @@ fn a_missing_hostname_command_fails_with_the_spawn_error() {
 // Test-internal — the failure arm of an assertion, which by construction does not run
 // while the suite is green:
 //
-//   src/event.rs 731      `panic!` in `every_event_type_round_trips`.
-//   src/event.rs 931      `panic!` in `meta_survives_a_round_trip_on_every_event_type`.
-//   src/ledger.rs 451,464 `other => panic!("expected Malformed, …")`.
+//   src/event.rs 728      `panic!` in `every_event_type_round_trips`.
+//   src/event.rs 928      `panic!` in `meta_survives_a_round_trip_on_every_event_type`.
+//   src/ledger.rs 721,734 `other => panic!("expected Malformed, …")`.
 //
 // One more thing a reader should not have to rediscover: the summary's "Missed Lines"
-// column is larger than this list (53 against 19). The difference is not a set of
+// column is larger than this list (55 against 19). The difference is not a set of
 // hidden gaps — no source line accounts for it. pinki is built twice under coverage,
 // once as the binary the tests here drive and once as the unit-test harness, and a
 // function present in both but exercised in only one is billed as missed lines against
@@ -7626,4 +7625,859 @@ fn show_json_and_export_still_carry_effective_until() {
     );
     let exported = scratch.run(&["export"]).json();
     assert_eq!(export_row(&exported, "Y")["effective_until"], X_PLUS_24H);
+}
+
+// ------------------------------------------------------------ interrupted writes
+
+const DECLARE: &[&str] = &[
+    "promise", "café", "--id", "shared", "--by", "debtor", "--to", "creditor", "--until", FUTURE,
+    "--ts", PAST,
+];
+
+fn expect_torn(run: &Run, path: &Path, line: usize) {
+    run.expect(0);
+    assert!(
+        run.stderr.contains(&path.display().to_string()),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(&format!("line {line}")),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("torn"), "{}", run.stderr);
+}
+
+#[test]
+fn every_byte_cut() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    scratch.run(DECLARE).expect(0);
+    let event = fs::read(&path).unwrap();
+    assert!(!event.is_ascii());
+    fs::write(&path, FIXED_LEDGER).unwrap();
+    let list = ["ls", "--all", "--json"];
+    let normal = scratch.run(&list);
+    normal.expect(0);
+    let receipt = scratch.run(DECLARE);
+    receipt.expect(0);
+    let complete = scratch.run(&list);
+    complete.expect(0);
+    // Zero bytes means no line. Only the final LF missing means a whole event.
+    for cut in 0..event.len() {
+        let before = [FIXED_LEDGER.as_bytes(), &event[..cut]].concat();
+        fs::write(&path, &before).unwrap();
+        let read = scratch.run(&list);
+        read.expect(0);
+        if cut == event.len() - 1 {
+            assert_eq!(read.stdout, complete.stdout);
+            assert!(read.stderr.is_empty());
+            scratch.run(DECLARE).expect(1);
+            continue;
+        }
+        assert_eq!(read.stdout, normal.stdout);
+        let write = scratch.run(DECLARE);
+        let after = fs::read(&path).unwrap();
+        assert!(
+            after.starts_with(&before) && after.ends_with(&event),
+            "cut {cut}"
+        );
+        let reread = scratch.run(&list);
+        for run in [&read, &write, &reread] {
+            run.expect(0);
+            if cut > 0 {
+                expect_torn(run, &path, 4);
+            } else {
+                assert!(run.stderr.is_empty());
+            }
+        }
+        assert_eq!(write.stdout, receipt.stdout);
+        assert_eq!(reread.stdout, complete.stdout);
+    }
+}
+
+#[test]
+fn damage_stays_visible() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let args = [
+        "a2a", "task", "--node", "example", "--seat", "reader", "a", "--now", FIXED_NOW,
+    ];
+    fs::write(&path, FIXED_LEDGER).unwrap();
+    let clean = scratch.run(&args);
+    clean.expect(0);
+    let torn = [FIXED_LEDGER.as_bytes(), b"{\"text\":\"\xc3"].concat();
+    fs::write(&path, &torn).unwrap();
+    let read = scratch.run(&args);
+    expect_torn(&read, &path, 4);
+    assert_eq!(read.stdout, clean.stdout);
+    expect_torn(&scratch.run(DECLARE), &path, 4);
+    let mut bytes = fs::read(&path).unwrap();
+    assert!(bytes.starts_with(&torn));
+    let marker = &bytes[torn.len()..];
+    assert_eq!(marker[0], 0x1f);
+    assert!(marker.starts_with(b"\x1fpinki-torn-sha256:"));
+    let refs = v1_refs(&scratch, "example", &["shared"]);
+    let last = bytes.split_inclusive(|&b| b == b'\n').next_back().unwrap();
+    assert_eq!(
+        refs[0].1,
+        format!("example:sha256:{:x}", Sha256::digest(last))
+    );
+    // Editing a previously marked fragment invalidates its marker.
+    bytes[FIXED_LEDGER.len()] = b'!';
+    fs::write(&path, bytes).unwrap();
+    let edited = scratch.run(&["ls"]);
+    edited.expect(1);
+    assert!(edited.stderr.contains("line 4"));
+}
+
+#[test]
+fn whole_event_with_extra_bytes_is_fatal() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let mut lines = FIXED_LEDGER.lines();
+    let first = lines.next().unwrap().as_bytes();
+    let second = lines.next().unwrap().as_bytes();
+    for extra in [second, b" {", b"junk", b"\xff"] {
+        let bytes = [b"\n  ".as_slice(), first, extra].concat();
+        fs::write(&path, &bytes).unwrap();
+        let read = scratch.run(&["ls"]);
+        let write = scratch.run(DECLARE);
+        assert_eq!((read.code, write.code), (1, 1));
+        for run in [read, write] {
+            assert!(
+                run.stderr.contains("line 2 is not a valid pinki event"),
+                "{}",
+                run.stderr
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn terminated_damage_is_fatal() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    for bad in [b"{oops\n".as_slice(), b"\xff\n", b"{}\n"] {
+        for suffix in ["", FIXED_LEDGER] {
+            let bytes = [FIXED_LEDGER.as_bytes(), bad, suffix.as_bytes()].concat();
+            fs::write(&path, &bytes).unwrap();
+            for args in [&["ls"][..], DECLARE] {
+                let run = scratch.run(args);
+                run.expect(1);
+                assert!(run.stderr.contains("line 4"), "{}", run.stderr);
+                assert!(!run.stderr.contains("torn"));
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+        }
+    }
+}
+
+fn history(rows: usize) -> String {
+    let line = FIXED_LEDGER.lines().next().unwrap();
+    (0..rows)
+        .map(|i| format!("{}\n", line.replace("\"a\"", &format!("\"seed{i}\""))))
+        .collect()
+}
+
+#[test]
+fn twenty_distinct_writers() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    fs::write(scratch.ledger(), history(18_000)).unwrap();
+    let barrier = std::sync::Barrier::new(20);
+    let start = std::time::Instant::now();
+    let runs = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..20)
+            .map(|i| {
+                let id = format!("writer{i}");
+                let (scratch, barrier) = (&scratch, &barrier);
+                scope.spawn(move || {
+                    let mut args = DECLARE.to_vec();
+                    args[3] = &id;
+                    barrier.wait();
+                    scratch.run(&args)
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    eprintln!(
+        "20 writers in {:?}, {} succeeded",
+        start.elapsed(),
+        runs.iter().filter(|r| r.code == 0).count()
+    );
+    let lines = scratch.lines();
+    for (i, run) in runs.iter().enumerate() {
+        run.expect(0);
+        assert_eq!(run.id(), format!("writer{i}"));
+        assert!(lines[18_000..]
+            .iter()
+            .any(|line| line.contains(&format!("\"id\":\"writer{i}\""))));
+    }
+    assert_eq!(lines.len(), 18_020);
+}
+
+#[test]
+fn one_writer_per_id() {
+    // Give even a fast process real history to fold after its read.
+    let seed = history(128);
+    let mut failures = Vec::new();
+    for round in 0..20 {
+        let scratch = Scratch::new();
+        scratch.touch();
+        fs::write(scratch.ledger(), &seed).unwrap();
+        let runs = race(&scratch, DECLARE);
+        let wins = runs.iter().filter(|r| r.code == 0).count();
+        let events = scratch.events();
+        let count = events.iter().filter(|e| e["id"] == "shared").count();
+        if (wins, count, events.len()) != (1, 1, 129) {
+            failures.push((round, wins, count));
+        }
+        let refusal = scratch.run(DECLARE);
+        refusal.expect(1);
+        assert!(refusal.stderr.contains("already declared"));
+        for loser in runs.iter().filter(|r| r.code != 0) {
+            loser.expect(1);
+            assert_eq!(loser.stderr, refusal.stderr);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}/20 failed (round, wins, events): {failures:?}",
+        failures.len()
+    );
+}
+
+fn race(scratch: &Scratch, args: &[&str]) -> Vec<Run> {
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    scratch.run(args)
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn resolve_and_assess_once() {
+    let scratch = Scratch::new();
+    scratch.run(DECLARE).expect(0);
+    for args in [
+        &["resolve", "shared", "--released"][..],
+        &[
+            "assess",
+            "shared",
+            "--violated",
+            "--observer",
+            "peer",
+            "--ts",
+            PAST,
+        ],
+    ] {
+        let runs = race(&scratch, args);
+        let refusal = scratch.run(args);
+        refusal.expect(1);
+        assert_eq!(runs.iter().filter(|r| r.code == 0).count(), 1);
+        for loser in runs.iter().filter(|r| r.code != 0) {
+            loser.expect(1);
+            assert_eq!(loser.stderr, refusal.stderr);
+        }
+    }
+    assert_eq!(scratch.events().len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_writer_follows_path() {
+    for replace in [true, false] {
+        let scratch = Scratch::new();
+        scratch.touch();
+        let path = scratch.ledger();
+        fs::write(&path, FIXED_LEDGER).unwrap();
+        let holder = fs::File::open(&path).unwrap();
+        holder.try_lock().unwrap();
+        let child = Command::new(BIN)
+            .env("PINKI_LEDGER", &path)
+            .args(DECLARE)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait for the open, without guessing how long startup takes.
+        let fds = format!("/proc/{}/fd", child.id());
+        let start = std::time::Instant::now();
+        while !fs::read_dir(&fds)
+            .unwrap()
+            .any(|entry| fs::read_link(entry.unwrap().path()).as_ref().ok() == Some(&path))
+        {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let other = scratch.dir.join("other");
+        if replace {
+            fs::copy(&path, &other).unwrap();
+            fs::rename(other, &path).unwrap();
+        } else {
+            fs::rename(&path, other).unwrap();
+        }
+        drop(holder);
+        assert!(child.wait_with_output().unwrap().status.success());
+        let events = scratch.events();
+        assert_eq!(events.len(), if replace { 4 } else { 1 });
+        assert_eq!(events.last().unwrap()["id"], "shared");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn expect_pipe_refusal(path: &Path, stdin: Stdio) {
+    let mut child = Command::new(BIN)
+        .env("PINKI_LEDGER", path)
+        .args(DECLARE)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 5 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("writer did not refuse {} within 5 seconds", path.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("cannot use a pipe as a ledger"), "{err}");
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+fn stdin_pipe(bytes: &[u8]) -> Stdio {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(bytes).unwrap();
+    Stdio::from(reader)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_empty_stdin_pipe() {
+    expect_pipe_refusal(Path::new("/dev/stdin"), stdin_pipe(b""));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_populated_stdin_pipe() {
+    let scratch = Scratch::new();
+    scratch.run(DECLARE).expect(0);
+    let ledger = fs::read(scratch.ledger()).unwrap();
+    let listed = Command::new(BIN)
+        .env("PINKI_LEDGER", "/dev/stdin")
+        .arg("ls")
+        .stdin(stdin_pipe(&ledger))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(String::from_utf8(listed.stdout).unwrap().contains("shared"));
+    expect_pipe_refusal(Path::new("/dev/stdin"), stdin_pipe(&ledger));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writer_refuses_held_open_fifo() {
+    let scratch = Scratch::new();
+    let fifo = scratch.dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    // Linux lets the test process open both ends without a peer.
+    let _holder = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    expect_pipe_refusal(&fifo, Stdio::null());
+}
+
+#[test]
+fn warnings_follow_unlock() {
+    use std::io::Read;
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    // More than a pipe can hold. Stop draining just after the first byte.
+    let unknown = "{\"ts\":\"2020-01-01T00:00:00Z\",\"type\":\"future\"}\n";
+    fs::write(&path, unknown.repeat(10_000) + "{").unwrap();
+    let mut child = Command::new(BIN)
+        .env("PINKI_LEDGER", &path)
+        .args(DECLARE)
+        .args(["--on", "missing"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0];
+    child
+        .stderr
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    let file = fs::File::open(&path).unwrap();
+    let lock = file.try_lock();
+    drop(file);
+    let output = child.wait_with_output().unwrap();
+    lock.expect("writer still held the lock at the first warning");
+    assert!(output.status.success());
+    let warnings = String::from_utf8([first.as_slice(), &output.stderr].concat()).unwrap();
+    let lines: Vec<_> = warnings.lines().collect();
+    assert_eq!(lines.len(), 10_002);
+    assert!(lines[0].contains("line 1: unknown event type"));
+    assert!(lines[9_999].contains("line 10000: unknown event type"));
+    assert!(lines[10_000].contains("line 10001: torn write"));
+    assert!(lines[10_001].contains("declares `missing`"));
+    assert_eq!(output.stdout, b"shared\tconditional\n");
+}
+
+#[test]
+fn writer_death_releases_lock() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    let file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.try_lock().unwrap();
+    // The child inherits the locked descriptor and waits for input.
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(file)
+        .spawn()
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    scratch.run(DECLARE).expect(0);
+}
+
+#[test]
+fn reader_skips_writer_lock() {
+    let scratch = Scratch::new();
+    let run = scratch.run(&["ls"]);
+    run.expect(1);
+    assert!(!scratch.ledger().exists());
+    scratch.run(DECLARE).expect(0);
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .open(scratch.ledger())
+        .unwrap();
+    file.try_lock().unwrap();
+    let start = std::time::Instant::now();
+    scratch.run(&["show", "shared"]).expect(0);
+    assert!(start.elapsed().as_secs() < 1);
+}
+
+#[test]
+fn whole_event_without_lf() {
+    let scratch = Scratch::new();
+    scratch.touch();
+    let path = scratch.ledger();
+    fs::write(&path, FIXED_LEDGER.trim_end()).unwrap();
+    let run = scratch.run(DECLARE);
+    run.expect(0);
+    assert!(run.stderr.is_empty());
+    let expected = concat!(
+        r#"{"ts":"2020-01-01T00:00:00Z","source":"supplied","type":"promise","id":"shared","promise":"café","by":"debtor","to":"creditor","until":"2099-01-01T00:00:00Z"}"#,
+        "\n",
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("{FIXED_LEDGER}{expected}")
+    );
+    scratch.run(&["show", "a"]).expect(0);
+}
+
+#[test]
+fn invalid_declaration_creates_nothing() {
+    let scratch = Scratch::new();
+    for extra in [["--ts", FUTURE], ["--task", " "], ["--on", " "]] {
+        let mut args = DECLARE[..DECLARE.len() - 2].to_vec();
+        args.extend(extra);
+        scratch.run(&args).expect(2);
+        assert!(!scratch.ledger().exists(), "{extra:?}");
+    }
+}
+
+#[test]
+fn every_verb_skips_damage() {
+    let normal = Scratch::new();
+    let damaged = Scratch::new();
+    normal.touch();
+    damaged.touch();
+    let path = damaged.ledger();
+    let mut line = 1;
+    for args in [
+        DECLARE,
+        &["amend", "shared", "--until", FUTURE, "--ts", PAST],
+        &["resolve", "shared", "--released", "--ts", PAST],
+        &[
+            "correct",
+            "shared",
+            "--as",
+            "cancelled",
+            "--by",
+            "creditor",
+            "--reason",
+            "mistake",
+            "--ts",
+            PAST,
+        ],
+        &[
+            "assess",
+            "shared",
+            "--violated",
+            "--observer",
+            "peer",
+            "--ts",
+            PAST,
+        ],
+    ] {
+        // Valid JSON without an event is still unreadable.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{}")
+            .unwrap();
+        let write = damaged.run(args);
+        expect_torn(&write, &path, line);
+        assert_eq!(write.stdout, normal.run(args).expect(0).stdout);
+        line += 2;
+    }
+    for args in [
+        &["show", "shared", "--json"][..],
+        &["export", "--now", FIXED_NOW],
+        &["ls", "--all", "--json"],
+        &["a2a", "task", "--ext", "v0", "--now", FIXED_NOW, "shared"],
+        &[
+            "a2a", "task", "--node", "example", "--seat", "reader", "--now", FIXED_NOW, "shared",
+        ],
+    ] {
+        let read = damaged.run(args);
+        assert_eq!(read.expect(0).stdout, normal.run(args).expect(0).stdout);
+        for n in (1..line).step_by(2) {
+            expect_torn(&read, &path, n);
+        }
+    }
+}
+
+mod open_list {
+    use super::*;
+
+    fn sample() -> (Scratch, PathBuf) {
+        let s = Scratch::new();
+        let copy = s.ledger().with_added_extension("open");
+        s.run(DECLARE).expect(0);
+        s.run(&["resolve", "shared", "--released"]).expect(0);
+        s.promise("live", "a", "b", FUTURE);
+        let bytes = fs::read(&copy).expect("writer built the open copy");
+        assert!(!bytes.windows(6).any(|w| w == b"shared"));
+        (s, copy)
+    }
+
+    fn compare(s: &Scratch, copy: &Path, args: &[&str]) -> Run {
+        let cached = s.run(args);
+        let hidden = s.dir.join("hidden");
+        fs::rename(copy, &hidden).unwrap();
+        let full = s.run(args);
+        assert!(!copy.exists(), "reader created the copy");
+        fs::rename(hidden, copy).unwrap();
+        assert_eq!(cached.code, full.code, "{args:?}");
+        assert_eq!(cached.stdout, full.stdout, "{args:?}");
+        assert_eq!(cached.stderr, full.stderr, "{args:?}");
+        cached
+    }
+
+    const MAGIC: &[u8] = b"pinki-open\0";
+
+    fn check_collision(name: &str, keeps_short_header: bool) {
+        let s = Scratch::new();
+        let path = s.dir.join(name);
+        let write = || {
+            s.run_with_bare_ledger("work", DECLARE).expect(0);
+            let list = s.run_with_bare_ledger("work", &["ls"]);
+            assert!(list.expect(0).stdout.contains("shared"));
+            fs::remove_file(s.dir.join("work")).unwrap();
+        };
+
+        s.run_with_bare_ledger(name, DECLARE).expect(0);
+        let ledger = fs::read(&path).unwrap();
+        assert!(ledger.starts_with(b"{"));
+        let preserve = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            write();
+            assert!(fs::read(&path).unwrap() == bytes, "{name} was replaced");
+        };
+        for bytes in [&ledger[..], b"notes", b"\x01other", b"pinki-opex"] {
+            preserve(bytes);
+        }
+        if keeps_short_header {
+            for len in 0..=MAGIC.len() {
+                preserve(&MAGIC[..len]);
+            }
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"text").unwrap();
+        write();
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"text");
+        #[cfg(unix)]
+        {
+            let target = s.dir.join("target");
+            fs::rename(&path, s.dir.join("folder")).unwrap();
+            fs::write(&target, b"text").unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            write();
+            assert_eq!(fs::read_link(&path).unwrap(), target);
+            assert_eq!(fs::read(target).unwrap(), b"text");
+        }
+    }
+
+    #[test]
+    fn preserve_foreign_copy() {
+        check_collision("work.open", true);
+    }
+
+    #[test]
+    fn recover_interrupted_refresh() {
+        let (s, copy) = sample();
+        let tmp = copy.with_added_extension("tmp");
+        let original = fs::read(&copy).unwrap();
+        for len in 0..=MAGIC.len() + 1 {
+            fs::write(&tmp, &original[..len]).unwrap();
+            assert_eq!(fs::read(&tmp).unwrap(), original[..len]);
+            let id = s.promise("after interruption", "a", "b", FUTURE);
+            assert!(
+                !tmp.try_exists().unwrap(),
+                "{len}-byte leftover still present"
+            );
+            let fresh = fs::read(&copy).unwrap();
+            assert!(
+                fresh.windows(id.len()).any(|w| w == id.as_bytes()),
+                "copy stayed stale after a {len}-byte leftover"
+            );
+        }
+    }
+
+    #[test]
+    fn preserve_foreign_temporary_file() {
+        check_collision("work.open.tmp", false);
+        let (s, copy) = sample();
+        let tmp = copy.with_added_extension("tmp");
+        let original = fs::read(&copy).unwrap();
+        fs::write(&tmp, b"notes").unwrap();
+        s.promise("still appended", "a", "b", FUTURE);
+        assert_eq!(fs::read(tmp).unwrap(), b"notes");
+        assert!(
+            fs::read(copy).unwrap() == original,
+            "temporary name bypassed"
+        );
+        assert!(s.run(&["ls"]).expect(0).stdout.contains("still appended"));
+    }
+
+    #[test]
+    fn replace_other_copy_versions() {
+        let (s, copy) = sample();
+        let mut data = fs::read(&copy).unwrap();
+        assert!(data.starts_with(MAGIC));
+        let version = data[MAGIC.len()];
+        for other in [version - 1, version + 1] {
+            data[MAGIC.len()] = other;
+            fs::write(&copy, &data).unwrap();
+            let id = s.promise("refresh", "a", "b", FUTURE);
+            let fresh = fs::read(&copy).unwrap();
+            assert_eq!(fresh[MAGIC.len()], version);
+            assert!(fresh.windows(id.len()).any(|w| w == id.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn scopes_and_warnings() {
+        let (s, copy) = sample();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(s.ledger())
+            .unwrap()
+            .write_all(b"\n{\"ts\":\"?\",\"type\":\"future\"}\n{")
+            .unwrap();
+        s.promise("last", "a", "c", PAST);
+        for args in [
+            &["ls"][..],
+            &["ls", "--open", "--json"],
+            &["ls", "--all"],
+            &["ls", "--overdue"],
+            &["ls", "--by", "nobody"],
+            &["ls", "--tree", "--to", "c"],
+            &["ls", "--tree", "--json"],
+            &["ls", "--state", "released"],
+            &["ls", "--state", "detached"],
+            &["ls", "--state", "conditional", "--tree"],
+        ] {
+            let r = compare(&s, &copy, args);
+            expect_torn(&r, &s.ledger(), 6);
+            assert!(r.stderr.contains("line 5: unknown event"));
+        }
+        fs::OpenOptions::new()
+            .append(true)
+            .open(s.ledger())
+            .unwrap()
+            .write_all(b"{")
+            .unwrap();
+        expect_torn(&compare(&s, &copy, &["ls"]), &s.ledger(), 8);
+    }
+
+    #[test]
+    fn external_changes() {
+        let (s, copy) = sample();
+        use std::io::{Seek, SeekFrom};
+        s.promise("last", "a", "b", FUTURE);
+        let path = s.ledger();
+        let old = fs::read_to_string(&path).unwrap();
+        let first = old.lines().next().unwrap();
+        let fresh = first.replace("shared", "joined");
+        let changed = old.replace("live", "edit");
+        assert_eq!(changed.len(), old.len());
+        let time = path.metadata().unwrap().modified().unwrap();
+        let mut file = fs::File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(old.find("live").unwrap() as u64))
+            .unwrap();
+        file.write_all(b"edit").unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), time);
+        let ls = &["ls", "--json"];
+        assert!(compare(&s, &copy, ls).stdout.contains("edit"));
+        fs::write(&path, &old).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(fresh.as_bytes())
+            .unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("joined"));
+        fs::write(&path, format!("{fresh}\n{old}")).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("joined"));
+        fs::write(&path, first).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("shared"));
+        let replacement = s.dir.join("replacement");
+        fs::write(&replacement, changed).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(compare(&s, &copy, ls).stdout.contains("edit"));
+        fs::write(path, format!("{first}\n!\n{old}")).unwrap();
+        compare(&s, &copy, ls).expect(1);
+    }
+
+    #[test]
+    fn disposable() {
+        let (s, copy) = sample();
+        let ls = &["ls"];
+        let good = fs::read(&copy).unwrap();
+        let mut damaged = good.clone();
+        // A valid JSON event can still be damaged.
+        let start = good.windows(4).position(|w| w == b"live").unwrap();
+        damaged[start..start + 4].copy_from_slice(b"edit");
+        let mut newer = good.clone();
+        newer[MAGIC.len()] += 1;
+        for bytes in [vec![], good[..10].to_vec(), damaged, newer] {
+            fs::write(&copy, &bytes).unwrap();
+            assert!(compare(&s, &copy, ls).stdout.contains("live"));
+            assert_eq!(fs::read(&copy).unwrap(), bytes);
+        }
+        fs::remove_file(&copy).unwrap();
+        s.promise("rebuilt", "a", "b", FUTURE);
+        assert!(compare(&s, &copy, ls).stdout.contains("rebuilt"));
+        fs::remove_file(&copy).unwrap();
+        fs::create_dir(&copy).unwrap();
+        s.promise("still works", "a", "b", FUTURE);
+        assert!(compare(&s, &copy, ls).stdout.contains("still works"));
+        assert_eq!(fs::read_dir(copy.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ledger_must_survive_a_copy_name_collision() {
+        let s = Scratch::new();
+        s.touch();
+        let target = s.ledger().with_added_extension("open");
+        fs::rename(s.ledger(), &target).unwrap();
+        std::os::unix::fs::symlink(&target, s.ledger()).unwrap();
+        s.run(DECLARE).expect(0);
+        assert_eq!(s.events()[0]["id"], "shared");
+        assert!(s.run(&["ls"]).expect(0).stdout.contains("shared"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_and_rename() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (s, copy) = sample();
+        let held = fs::File::open(&copy).unwrap();
+        s.promise("next", "a", "b", FUTURE);
+        assert_ne!(
+            held.metadata().unwrap().ino(),
+            copy.metadata().unwrap().ino()
+        );
+        assert_eq!(copy.metadata().unwrap().mode() & 0o077, 0);
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(compare(&s, &copy, &["ls"]).stdout.contains("next"));
+        let parent = copy.parent().unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let write = s.run(&[
+            "resolve",
+            s.events()[2]["id"].as_str().unwrap(),
+            "--released",
+        ]);
+        let read = s.run(&["ls"]);
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+        write.expect(0);
+        assert!(!read.expect(0).stdout.contains("live"));
+    }
+
+    #[test]
+    fn full_history() {
+        let (s, copy) = sample();
+        compare(&s, &copy, &["show", "shared"]).expect(0);
+        compare(&s, &copy, &["show", "absent"]).expect(1);
+        assert!(s.run(DECLARE).expect(1).stderr.contains("already declared"));
+        for args in [
+            &["amend", "shared", "--until", PAST][..],
+            &["resolve", "shared", "--released"],
+        ] {
+            assert!(s.run(args).expect(1).stderr.contains("already resolved"));
+        }
+        fs::rename(s.ledger(), s.dir.join("saved")).unwrap();
+        for args in [&["show", "shared"][..], &["show", "absent"], &["ls"]] {
+            assert!(s.run(args).expect(1).stderr.contains("does not exist"));
+        }
+        fs::create_dir(s.ledger()).unwrap();
+        assert!(s
+            .run(&["show", "absent"])
+            .expect(1)
+            .stderr
+            .contains("ledger "));
+    }
 }

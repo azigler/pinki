@@ -16,7 +16,8 @@ path = "src/main.rs"
 #
 # Nothing listed here can open a socket. clap parses argv, serde and serde_json move
 # structs to and from JSON text, jiff (default features off) does timestamp
-# arithmetic, and sha2 hashes ledger snapshots. There is no HTTP client, async
+# arithmetic, sha2 hashes ledger snapshots, and blake3 checks the open copy.
+# There is no HTTP client, async
 # runtime, TLS stack, DNS resolver, or transitive path to one. The invariant is
 # therefore structural — a
 # property of what this binary is linked against — rather than a promise of good
@@ -31,3 +32,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false }
+blake3 = { version = "1", features = ["pure"] }
